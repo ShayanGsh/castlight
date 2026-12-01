@@ -1,0 +1,104 @@
+//! `castlight` command-line tool.
+
+use castlight_core::{device, Driver, HidApi, Lighting, Status};
+use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const USAGE: &str = "\
+castlight - control HyperX QuadCast 2 lighting
+
+USAGE:
+    castlight set --top <0-100> --bottom <0-100> [--seconds <N>]
+    castlight list
+
+Lighting only stays applied while `castlight set` keeps running.
+Without --seconds it runs until you press Ctrl+C.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("set") => cmd_set(&args[1..]),
+        Some("list") => cmd_list(),
+        Some("-h" | "--help" | "help") | None => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_list() -> Result<(), String> {
+    let mut api = HidApi::new_without_enumerate().map_err(|e| e.to_string())?;
+    let devices = device::list(&mut api).map_err(|e| e.to_string())?;
+    if devices.is_empty() {
+        println!("No QuadCast 2 lighting device found.");
+    }
+    for d in devices {
+        println!(
+            "interface {}  {}  serial={}  {}",
+            d.interface,
+            d.product.as_deref().unwrap_or("?"),
+            d.serial.as_deref().unwrap_or("?"),
+            d.path
+        );
+    }
+    Ok(())
+}
+
+fn cmd_set(args: &[String]) -> Result<(), String> {
+    let mut top = None;
+    let mut bottom = None;
+    let mut seconds = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--top" => top = Some(parse_pct(value()?)?),
+            "--bottom" => bottom = Some(parse_pct(value()?)?),
+            "--seconds" => {
+                let v = value()?;
+                seconds = Some(v.parse::<f64>().map_err(|_| format!("invalid --seconds `{v}`"))?);
+            }
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    let lighting = Lighting::new(
+        top.ok_or("missing --top")?,
+        bottom.ok_or("missing --bottom")?,
+    );
+
+    let driver = Driver::start(lighting, |s| match s {
+        Status::Connected { path } => eprintln!("connected: {path}"),
+        Status::Disconnected { reason } => eprintln!("waiting for device: {reason}"),
+    })
+    .map_err(|e| e.to_string())?;
+    eprintln!("top={}% bottom={}%", lighting.top, lighting.bottom);
+
+    // Run for the requested time, or until Ctrl+C closes stdin's process.
+    let (_keep, rx) = mpsc::channel::<()>();
+    match seconds {
+        Some(s) => {
+            let _ = rx.recv_timeout(Duration::from_secs_f64(s));
+        }
+        None => {
+            let _ = rx.recv();
+        }
+    }
+    driver.stop();
+    Ok(())
+}
+
+fn parse_pct(v: &str) -> Result<u8, String> {
+    match v.parse::<u8>() {
+        Ok(n) if n <= 100 => Ok(n),
+        _ => Err(format!("`{v}` is not a number from 0 to 100")),
+    }
+}
