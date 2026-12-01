@@ -46,9 +46,10 @@ The legacy app has real problems:
   about 76 per second on my machine, around 5 million a day. After a day my
   games ran at half their frame rate. After a few days, 1 to 5 FPS. Ending
   the helper fixed it instantly.
-- **The mic forgets everything.** Close NGENUITY and the lights jump back to
-  the default wave effect. There's no "set it and close it".
-- **It's huge** for what I needed: a dim top light and the bottom one off.
+- **It has to run all day.** The QuadCast 2 can't store a lighting setting,
+  so whatever app sets the lights has to keep running, or they go back to the
+  default wave. That's fine for a tiny tray app, but NGENUITY is a big app to
+  leave open around the clock, and it's the one leaking handles.
 
 So I built the small app I wanted. Castlight does that one job and keeps
 doing it.
