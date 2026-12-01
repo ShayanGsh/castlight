@@ -20,7 +20,10 @@ pub struct Lighting {
 
 impl Lighting {
     pub fn new(top: u8, bottom: u8) -> Self {
-        Lighting { top: top.min(100), bottom: bottom.min(100) }
+        Lighting {
+            top: top.min(100),
+            bottom: bottom.min(100),
+        }
     }
 }
 
@@ -51,13 +54,16 @@ impl Driver {
     where
         F: Fn(Status) + Send + 'static,
     {
-        let api = HidApi::new_without_enumerate()?;
+        let api = HidApi::new()?;
         let (tx, rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("castlight-driver".into())
             .spawn(move || run(api, rx, initial, on_status))
             .expect("failed to spawn driver thread");
-        Ok(Driver { tx, thread: Some(thread) })
+        Ok(Driver {
+            tx,
+            thread: Some(thread),
+        })
     }
 
     /// Change brightness; takes effect on the next frame.
@@ -85,7 +91,12 @@ impl Drop for Driver {
     }
 }
 
-fn run<F: Fn(Status)>(mut api: HidApi, rx: Receiver<Command>, mut lighting: Lighting, on_status: F) {
+fn run<F: Fn(Status)>(
+    mut api: HidApi,
+    rx: Receiver<Command>,
+    mut lighting: Lighting,
+    on_status: F,
+) {
     let mut light: Option<Light> = None;
     let mut last_status: Option<Status> = None;
     let mut report = |s: Status| {
@@ -100,23 +111,33 @@ fn run<F: Fn(Status)>(mut api: HidApi, rx: Receiver<Command>, mut lighting: Ligh
         if light.is_none() {
             match Light::open(&mut api) {
                 Ok(l) => {
-                    report(Status::Connected { path: l.path.clone() });
+                    report(Status::Connected {
+                        path: l.path.clone(),
+                    });
                     light = Some(l);
                 }
-                Err(e) => report(Status::Disconnected { reason: e.to_string() }),
+                Err(e) => report(Status::Disconnected {
+                    reason: e.to_string(),
+                }),
             }
         }
 
         // Send a frame; drop the handle on failure so we reconnect.
         if let Some(l) = &light {
             if let Err(e) = l.send_frame(lighting.top, lighting.bottom) {
-                report(Status::Disconnected { reason: e.to_string() });
+                report(Status::Disconnected {
+                    reason: e.to_string(),
+                });
                 light = None;
             }
         }
 
         // Wait for the next frame, handling commands in the meantime.
-        let wait = if light.is_some() { Duration::from_millis(FRAME_INTERVAL_MS) } else { RETRY_INTERVAL };
+        let wait = if light.is_some() {
+            Duration::from_millis(FRAME_INTERVAL_MS)
+        } else {
+            RETRY_INTERVAL
+        };
         match rx.recv_timeout(wait) {
             Ok(Command::Set(l)) => lighting = l,
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,

@@ -29,6 +29,8 @@ $brief = Get-Content -Raw (Resolve-Path $BriefFile)
 Push-Location $Root
 try {
     $start = Get-Date
+    # Windows PowerShell turns native stderr into errors; never let that kill the worker.
+    $ErrorActionPreference = 'Continue'
     & $OpenCode run -m $Model $brief 2>&1 |
         ForEach-Object { "$_" -replace '\x1B\[[0-9;?]*[A-Za-z]', '' } |
         Set-Content -Path $log -Encoding utf8

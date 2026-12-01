@@ -36,7 +36,7 @@ fn main() -> ExitCode {
 }
 
 fn cmd_list() -> Result<(), String> {
-    let mut api = HidApi::new_without_enumerate().map_err(|e| e.to_string())?;
+    let mut api = HidApi::new().map_err(|e| e.to_string())?;
     let devices = device::list(&mut api).map_err(|e| e.to_string())?;
     if devices.is_empty() {
         println!("No QuadCast 2 lighting device found.");
@@ -65,7 +65,10 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
             "--bottom" => bottom = Some(parse_pct(value()?)?),
             "--seconds" => {
                 let v = value()?;
-                seconds = Some(v.parse::<f64>().map_err(|_| format!("invalid --seconds `{v}`"))?);
+                seconds = Some(
+                    v.parse::<f64>()
+                        .map_err(|_| format!("invalid --seconds `{v}`"))?,
+                );
             }
             other => return Err(format!("unknown option `{other}`")),
         }
