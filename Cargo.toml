@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/castlight-core", "crates/castlight-cli"]
+members = ["crates/castlight-core", "crates/castlight-cli", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "GPL-2.0-only"
-repository = "https://github.com/OWNER/castlight"
+repository = "https://github.com/ShayanGsh/castlight"
 rust-version = "1.80"
 
 [workspace.dependencies]

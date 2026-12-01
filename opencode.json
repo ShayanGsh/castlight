@@ -55,6 +55,7 @@
   "permission": {
     "edit": "allow",
     "webfetch": "allow",
+    "websearch": "deny",
     "bash": {
       "*": "allow",
       "git commit*": "deny",
