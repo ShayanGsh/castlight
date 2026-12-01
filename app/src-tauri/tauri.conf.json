@@ -15,7 +15,8 @@
         "title": "Castlight",
         "width": 420,
         "height": 560,
-        "resizable": false
+        "resizable": false,
+        "visible": false
       }
     ],
     "security": {

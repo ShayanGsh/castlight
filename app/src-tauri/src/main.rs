@@ -2,15 +2,29 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod saver;
 mod settings;
+mod tray;
 
 use castlight_core::{Driver, Lighting};
 use commands::{AppState, DeviceStatus};
 use settings::Settings;
 use tauri::{Emitter, Manager};
 
+/// Passed by the autostart entry: start in the tray instead of opening the window.
+const MINIMIZED_ARG: &str = "--minimized";
+
 fn main() {
     let app = tauri::Builder::default()
+        // Registered first: a second launch hands its arguments to the running
+        // instance and exits before it starts a driver or opens the window.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![MINIMIZED_ARG]),
+        ))
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             let settings = Settings::load(&config_dir);
@@ -42,7 +56,24 @@ fn main() {
                 }
             }
 
+            tray::init(app)?;
+
+            // The window starts hidden so an autostart launch never flashes it.
+            if !is_minimized_launch() {
+                tray::show_main_window(app.handle());
+            }
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing only hides the window: the app keeps running in the tray
+            // and only the tray's Quit entry ends it.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                if let Err(e) = window.hide() {
+                    eprintln!("window: could not hide: {e}");
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
@@ -55,7 +86,12 @@ fn main() {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = handle.try_state::<AppState>() {
                 state.stop_driver();
+                state.flush_settings();
             }
         }
     });
+}
+
+fn is_minimized_launch() -> bool {
+    std::env::args().any(|arg| arg == MINIMIZED_ARG)
 }

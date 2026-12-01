@@ -1,5 +1,6 @@
 //! Shared app state and the commands the frontend calls.
 
+use crate::saver::Saver;
 use crate::settings::Settings;
 use castlight_core::{Driver, Lighting, Status};
 use serde::Serialize;
@@ -48,12 +49,15 @@ pub struct StateDto {
 
 /// Everything the app keeps for its lifetime.
 pub struct AppState {
-    config_dir: PathBuf,
+    saver: Saver,
     inner: Mutex<Inner>,
 }
 
 struct Inner {
     settings: Settings,
+    /// The tray's "Lights off" holds the device dark without touching
+    /// `settings`, so unchecking it can restore the user's levels.
+    lights_off: bool,
     status: DeviceStatus,
     driver: Option<Driver>,
 }
@@ -61,9 +65,10 @@ struct Inner {
 impl AppState {
     pub fn new(config_dir: PathBuf, settings: Settings) -> Self {
         AppState {
-            config_dir,
+            saver: Saver::start(config_dir),
             inner: Mutex::new(Inner {
                 settings: settings.clamped(),
+                lights_off: false,
                 status: DeviceStatus::default(),
                 driver: None,
             }),
@@ -94,6 +99,9 @@ impl AppState {
     }
 
     /// Apply levels to the device, keep them in memory and persist them.
+    ///
+    /// The device sees every change at once; the file is only written once the
+    /// values have been quiet for a moment (see [`Saver`]).
     pub fn update_lighting(&self, top: u8, bottom: u8) -> Result<(), String> {
         let lighting = Lighting::new(top, bottom);
 
@@ -103,15 +111,41 @@ impl AppState {
                 top: lighting.top,
                 bottom: lighting.bottom,
             };
-            if let Some(driver) = &inner.driver {
-                driver.set(lighting);
+            // While "Lights off" is checked the device stays dark; the new
+            // levels are kept and restored when it is unchecked again.
+            if !inner.lights_off {
+                if let Some(driver) = &inner.driver {
+                    driver.set(lighting);
+                }
             }
             inner.settings
         };
 
-        settings
-            .save(&self.config_dir)
-            .map_err(|e| format!("could not save settings: {e}"))
+        self.saver.schedule(settings);
+        Ok(())
+    }
+
+    pub fn lights_off(&self) -> bool {
+        self.lock().lights_off
+    }
+
+    /// Hold the device dark (`off`) or restore the saved levels.
+    pub fn set_lights_off(&self, off: bool) {
+        let mut inner = self.lock();
+        inner.lights_off = off;
+        let lighting = if off {
+            Lighting::new(0, 0)
+        } else {
+            Lighting::new(inner.settings.top, inner.settings.bottom)
+        };
+        if let Some(driver) = &inner.driver {
+            driver.set(lighting);
+        }
+    }
+
+    /// Write settings that are still waiting for the debounce timer.
+    pub fn flush_settings(&self) {
+        self.saver.flush();
     }
 
     /// Stop the driver outside the lock: stopping joins the driver thread, and
