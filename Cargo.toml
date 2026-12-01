@@ -4,6 +4,7 @@ members = [
     "crates/castlight-core",
     "crates/castlight-cli",
     "crates/castlight-install",
+    "crates/castlight-sign",
     "app/src-tauri",
     "installer/src-tauri",
 ]

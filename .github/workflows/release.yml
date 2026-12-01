@@ -126,6 +126,54 @@ jobs:
           cp target/release/castlight.exe "release-assets/castlight-$VERSION.exe"
           ls -l release-assets
 
+      # The app only installs a setup whose .sig verifies against the public
+      # key committed in crates/castlight-sign/update-public-key.txt.
+      - name: Check update signing key
+        id: signing
+        shell: bash
+        env:
+          CASTLIGHT_UPDATE_KEY: ${{ secrets.CASTLIGHT_UPDATE_KEY }}
+        run: |
+          pubkey_file=crates/castlight-sign/update-public-key.txt
+          if [ ! -f "$pubkey_file" ]; then
+            echo "::error::$pubkey_file is missing"
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "push" ] \
+            && [ "$(tr -d '[:space:]' < "$pubkey_file")" = "PLACEHOLDER" ]; then
+            echo "::error::$pubkey_file still contains PLACEHOLDER; generate an update signing key first"
+            exit 1
+          fi
+          if [ -z "$CASTLIGHT_UPDATE_KEY" ]; then
+            if [ "${{ github.event_name }}" = "push" ]; then
+              echo "::error::CASTLIGHT_UPDATE_KEY is not set; refusing to publish an unsigned release"
+              exit 1
+            fi
+            echo "::warning::CASTLIGHT_UPDATE_KEY is not set; skipping update signing for this dry run"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sign setup
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        env:
+          CASTLIGHT_UPDATE_KEY: ${{ secrets.CASTLIGHT_UPDATE_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo run --release -p castlight-sign -- sign "release-assets/Castlight-Setup-$VERSION.exe"
+          test -s "release-assets/Castlight-Setup-$VERSION.exe.sig"
+
+      - name: Verify setup signature
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          pubkey=$(tr -d '[:space:]' < crates/castlight-sign/update-public-key.txt)
+          cargo run --release -p castlight-sign -- verify "release-assets/Castlight-Setup-$VERSION.exe" --pubkey "$pubkey"
+
       - name: Create SHA256SUMS.txt
         shell: bash
         working-directory: release-assets
@@ -190,7 +238,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" release-assets/*.exe SHA256SUMS.txt --clobber
+        run: gh release upload "$GITHUB_REF_NAME" release-assets/* SHA256SUMS.txt --clobber
 
       - name: Upload dry-run artifacts
         if: github.event_name == 'workflow_dispatch'
@@ -198,6 +246,6 @@ jobs:
         with:
           name: castlight-${{ steps.version.outputs.version }}
           path: |
-            release-assets/*.exe
+            release-assets/*
             SHA256SUMS.txt
           if-no-files-found: error
