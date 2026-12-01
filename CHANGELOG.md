@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.0
+
+A new look, a much lighter tray app, our own installer and automatic updates.
+
+**New**
+
+- A redesigned window. The preview now looks like a real QuadCast 2 and
+  lights up the same way your mic does.
+- Automatic updates. Castlight checks for a new version once a day and
+  updates itself in one click. Every update is signature-checked before it
+  runs. You can turn the check off in the new settings panel.
+- A new installer. No admin prompt, a cleaner setup screen, and proper
+  install, update and uninstall from Windows Settings. It also removes the
+  0.1.0 version for you.
+- Castlight now recognizes the QuadCast S, QuadCast 2 S and DuoCast. They're
+  not controlled yet, but the app tells you so and links to
+  [how you can help add them](https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md).
+- `castlight probe`, a guided test for helping support a new mic. It copies
+  a report for you and opens a pre-filled issue.
+
+**Improved**
+
+- Closing the window now frees its memory. Castlight uses about 7 MB in the
+  tray, down from about 175 MB.
+- The Start menu shortcut and the taskbar now show the Castlight icon.
+
+**Downloads**
+
+- `Castlight-Setup-0.2.0.exe`: the installer. Run this.
+- `castlight-0.2.0.exe`: the command-line version (optional).
+- `SHA256SUMS.txt` and the `.sig` file let you check your download.
+
+If you installed 0.1.0, just run the new setup. Your settings are kept.
+
 ## 0.1.0 (2026-12-01)
 
 First release.
