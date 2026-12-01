@@ -131,6 +131,30 @@ mod imp {
     /// Shortcut backend backed by the `mslnk` `.lnk` writer.
     pub struct PlatformShortcuts;
 
+    /// Describes the shortcut the engine asked for.
+    ///
+    /// A shell link keeps the icon location (the file the icon comes from) and
+    /// the icon index in separate fields. `IconLocation` must hold the bare
+    /// executable path: putting `,<index>` there makes Windows look for a file
+    /// named `castlight-app.exe,0` and show a blank icon instead.
+    pub(crate) fn shell_link(
+        target: &Path,
+        args: &str,
+        working_dir: &Path,
+    ) -> Result<mslnk::ShellLink> {
+        let mut shell =
+            mslnk::ShellLink::new(target).map_err(|e| Error::Shortcut(e.to_string()))?;
+        if !args.is_empty() {
+            shell.set_arguments(Some(args.to_owned()));
+        }
+        shell.set_working_dir(Some(working_dir.display().to_string()));
+        shell.set_icon_location(Some(target.display().to_string()));
+        // The application executable's own (first) icon.
+        shell.header_mut().set_icon_index(0);
+        shell.set_name(Some("Castlight".to_owned()));
+        Ok(shell)
+    }
+
     impl Shortcuts for PlatformShortcuts {
         fn create(
             &mut self,
@@ -139,14 +163,7 @@ mod imp {
             args: &str,
             working_dir: &Path,
         ) -> Result<()> {
-            let mut shell =
-                mslnk::ShellLink::new(target).map_err(|e| Error::Shortcut(e.to_string()))?;
-            if !args.is_empty() {
-                shell.set_arguments(Some(args.to_owned()));
-            }
-            shell.set_working_dir(Some(working_dir.display().to_string()));
-            shell.set_icon_location(Some(format!("{},0", target.display())));
-            shell.set_name(Some("Castlight".to_owned()));
+            let shell = shell_link(target, args, working_dir)?;
             if let Err(e) = shell.create_lnk(link) {
                 let _ = std::fs::remove_file(link);
                 return Err(Error::Shortcut(e.to_string()));

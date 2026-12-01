@@ -609,6 +609,43 @@ fn desktop_shortcut_is_removed_when_not_requested() {
     );
 }
 
+/// UTF-16LE encoding of `text`, as stored in a `.lnk` string.
+#[cfg(windows)]
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[cfg(windows)]
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+#[cfg(windows)]
+#[test]
+fn shortcut_icon_location_is_the_exe_path_with_a_separate_index() {
+    let (root, _env) = test_env();
+    let target = root.0.join("castlight-app.exe");
+    fs::write(&target, b"app-binary").unwrap();
+    let link = root.0.join("Castlight.lnk");
+
+    let mut shortcuts = crate::platform::PlatformShortcuts;
+    shortcuts.create(&link, &target, "", &root.0).unwrap();
+
+    let bytes = fs::read(&link).unwrap();
+    // The icon location is the executable path on its own; the index lives in
+    // the header. Writing `"<exe>,0"` here would make Windows look for a file
+    // with that literal name and show a blank icon.
+    assert!(contains(&bytes, &utf16(&target.display().to_string())));
+    assert!(!contains(
+        &bytes,
+        &utf16(&format!("{},0", target.display()))
+    ));
+    // ShellLinkHeader.IconIndex, at offset 56.
+    assert_eq!(i32::from_le_bytes(bytes[56..60].try_into().unwrap()), 0);
+}
+
 #[test]
 fn old_nsis_uninstaller_is_run_in_place_and_cleaned_up() {
     let (_root, mut env) = test_env();

@@ -65,9 +65,17 @@ pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
 
 /// Build the window as the `main` entry in `tauri.conf.json` describes it.
 fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title(TITLE)
         .inner_size(WIDTH, HEIGHT)
-        .resizable(false)
-        .build()
+        .resizable(false);
+
+    // A window built at runtime does not pick up the application icon from the
+    // bundle, so without this its taskbar button shows the generic icon.
+    let builder = match app.default_window_icon() {
+        Some(icon) => builder.icon(icon.clone())?,
+        None => builder,
+    };
+
+    builder.build()
 }
