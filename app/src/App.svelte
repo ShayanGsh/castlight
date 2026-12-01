@@ -4,6 +4,8 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import MicPreview from "./lib/mics/MicPreview.svelte";
+  import Slider from "./lib/ui/Slider.svelte";
+  import Toggle from "./lib/ui/Toggle.svelte";
 
   type ZoneKey = "top" | "bottom";
 
@@ -45,6 +47,9 @@
 
   let levels = $state<Record<ZoneKey, number>>({ top: 15, bottom: 0 });
   let remembered = $state<Record<ZoneKey, number>>({ top: 15, bottom: 15 });
+  // Once the user has touched a control their value wins over a state snapshot
+  // that was already in flight; a late echo must never repaint the drawing.
+  let edited = false;
   let connected = $state(false);
   let supported = $state(false);
   let detail = $state("Starting…");
@@ -53,6 +58,9 @@
 
   /** A known mic is connected but Castlight cannot drive it yet. */
   let unsupported = $derived(model !== null && !supported);
+  let statusLabel = $derived(
+    connected ? "Connected" : unsupported ? "Not supported" : "Mic not found",
+  );
 
   // Leading + trailing throttle: the first change goes out at once, later ones
   // are coalesced so dragging never floods the backend.
@@ -87,12 +95,14 @@
 
   function setLevel(key: ZoneKey, value: number) {
     const level = Math.min(100, Math.max(0, Math.round(value)));
+    edited = true;
     levels[key] = level;
     if (level > 0) remembered[key] = level;
     push();
   }
 
   function toggle(key: ZoneKey) {
+    edited = true;
     if (levels[key] > 0) {
       remembered[key] = levels[key];
       levels[key] = 0;
@@ -134,10 +144,13 @@
         }
 
         const state = await invoke<StateDto>("get_state");
-        levels.top = state.top;
-        levels.bottom = state.bottom;
-        remembered.top = state.top > 0 ? state.top : RESTORE_DEFAULT;
-        remembered.bottom = state.bottom > 0 ? state.bottom : RESTORE_DEFAULT;
+        // Only seed the controls if the user has not edited them meanwhile.
+        if (!edited) {
+          levels.top = state.top;
+          levels.bottom = state.bottom;
+          remembered.top = state.top > 0 ? state.top : RESTORE_DEFAULT;
+          remembered.bottom = state.bottom > 0 ? state.bottom : RESTORE_DEFAULT;
+        }
         // A status event that arrived meanwhile is newer than this snapshot.
         if (!gotStatus) {
           applyStatus({
@@ -161,105 +174,336 @@
   });
 </script>
 
-<main
-  class="flex h-screen flex-col gap-4 overflow-hidden bg-neutral-950 px-5 py-5 text-neutral-100 antialiased select-none"
->
-  <header class="flex items-baseline justify-between">
-    <h1 class="text-lg font-semibold tracking-tight">Castlight</h1>
-    <span class="text-[10px] font-medium tracking-[0.18em] text-neutral-600 uppercase">
-      {modelName ?? "QuadCast 2"}
+<main class="window">
+  <header class="head">
+    <span class="mark" aria-hidden="true"></span>
+    <h1 class="title">Castlight</h1>
+    {#if modelName}
+      <span class="model">{modelName}</span>
+    {/if}
+    <span class="status" class:is-on={connected}>
+      <span class="dot" aria-hidden="true"></span>
+      <span>{statusLabel}</span>
     </span>
   </header>
 
-  <div class="flex flex-1 items-center justify-center">
-    <MicPreview
-      {model}
-      {modelName}
-      top={levels.top}
-      bottom={levels.bottom}
-      mode={connected ? "custom" : "idle"}
-    />
-  </div>
+  <MicPreview
+    {model}
+    {modelName}
+    top={levels.top}
+    bottom={levels.bottom}
+    mode={connected ? "custom" : "idle"}
+  />
 
-  <div class="flex flex-col gap-3">
+  <div class="zones">
     {#if unsupported}
-      <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 py-4">
-        <h2 class="text-sm font-semibold text-neutral-200">
-          {modelName ?? "This mic"} detected
-        </h2>
-        <p class="mt-1 text-xs leading-relaxed text-neutral-400">
+      <section class="support">
+        <h2 class="support-title">{modelName ?? "This mic"} detected</h2>
+        <p class="support-copy">
           Castlight doesn't support this mic yet. You can help add it.
         </p>
-        <button
-          type="button"
-          class="mt-3 cursor-pointer rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-xs font-medium text-neutral-100 transition-colors duration-150 hover:bg-neutral-700"
-          onclick={openHelp}
-        >
+        <button type="button" class="primary" onclick={openHelp}>
           How to help
         </button>
       </section>
     {:else}
       {#each ZONES as zone (zone.key)}
-      {@const on = levels[zone.key] > 0}
-      <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 pt-3 pb-2">
-        <div class="flex items-center justify-between gap-3">
-          <span class="text-sm font-medium text-neutral-200">{zone.label}</span>
-          <div class="flex items-center gap-3">
-            <span class="w-9 text-right text-sm tabular-nums text-neutral-400">
-              {levels[zone.key]}%
+        {@const on = levels[zone.key] > 0}
+        <section class="zone" data-on={on}>
+          <div class="zone-head">
+            <span class="zone-name">{zone.label}</span>
+            <span class="zone-value">
+              <span class="zone-number">{levels[zone.key]}</span>
+              <span class="zone-unit">%</span>
             </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={on}
-              aria-label="{zone.label} light"
-              onclick={() => toggle(zone.key)}
-              class="relative h-5 w-10 shrink-0 cursor-pointer rounded-full border transition-colors duration-150 {on
-                ? 'border-red-400/60 bg-red-500/90'
-                : 'border-neutral-700 bg-neutral-800'}"
-            >
-              <span
-                class="absolute top-0.5 left-0.5 size-4 rounded-full bg-neutral-100 transition-transform duration-150 {on
-                  ? 'translate-x-5'
-                  : ''}"
-              ></span>
-            </button>
+            <Toggle
+              checked={on}
+              label="{zone.label} light"
+              ontoggle={() => toggle(zone.key)}
+            />
           </div>
-        </div>
-
-        <input
-          type="range"
-          min="0"
-          max="100"
-          step="1"
-          class="slider"
-          style="--fill: {levels[zone.key]}%"
-          aria-label="{zone.label} brightness"
-          value={levels[zone.key]}
-          oninput={(event) => setLevel(zone.key, Number(event.currentTarget.value))}
-        />
-      </section>
+          <Slider
+            value={levels[zone.key]}
+            label="{zone.label} brightness"
+            off={!on}
+            onchange={(value) => setLevel(zone.key, value)}
+          />
+        </section>
       {/each}
     {/if}
   </div>
 
-  <footer class="flex items-center gap-2 text-xs">
-    <span
-      class="size-2 shrink-0 rounded-full {connected
-        ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
-        : unsupported
-          ? 'bg-amber-400'
-          : 'bg-neutral-600'}"
-    ></span>
-    <span
-      class="shrink-0 font-medium {connected
-        ? 'text-emerald-300'
-        : unsupported
-          ? 'text-amber-300'
-          : 'text-neutral-400'}"
-    >
-      {connected ? "Connected" : unsupported ? "Not supported yet" : "Mic not found"}
-    </span>
-    <span class="truncate text-neutral-600" title={detail}>{detail}</span>
+  <footer class="foot">
+    <span class="detail" title={detail}>{detail}</span>
   </footer>
 </main>
+
+<style>
+  .window {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cl-space-3);
+    height: 100vh;
+    padding: var(--cl-space-4);
+    overflow: hidden;
+    color: var(--cl-text);
+    font-family: var(--cl-font);
+    background: var(--cl-bg);
+  }
+
+  /* ---------- header ---------- */
+
+  .head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--cl-space-2);
+    min-width: 0;
+  }
+
+  .mark {
+    position: relative;
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-sm);
+    background: radial-gradient(circle at 50% 38%, var(--cl-surface), var(--cl-bg));
+  }
+
+  .mark::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 6px;
+    width: 10px;
+    height: 15px;
+    margin-left: -5px;
+    border-radius: 5px;
+    background: linear-gradient(180deg, var(--cl-line), var(--cl-raised));
+  }
+
+  .mark::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 6px;
+    width: 10px;
+    height: 8px;
+    margin-left: -5px;
+    border-radius: 5px 5px 0 0;
+    background: var(--cl-gradient);
+  }
+
+  .title {
+    flex: none;
+    font-family: var(--cl-font-display);
+    font-size: var(--cl-text-md);
+    font-weight: var(--cl-weight-medium);
+    line-height: 1;
+  }
+
+  .model {
+    overflow: hidden;
+    font-size: var(--cl-text-xs);
+    color: var(--cl-text-faint);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .status {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--cl-space-2);
+    margin-left: auto;
+    padding: var(--cl-space-1) var(--cl-space-3);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-pill);
+    background: var(--cl-surface);
+    font-size: var(--cl-text-xs);
+    color: var(--cl-text-muted);
+    white-space: nowrap;
+  }
+
+  .dot {
+    position: relative;
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--cl-text-faint);
+  }
+
+  .is-on .dot {
+    background: var(--cl-ok);
+  }
+
+  .is-on .dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--cl-ok);
+    animation: status-pulse 2s var(--cl-ease) infinite;
+  }
+
+  @keyframes status-pulse {
+    0% {
+      transform: scale(1);
+      opacity: 0.45;
+    }
+    70% {
+      transform: scale(2.4);
+      opacity: 0;
+    }
+    100% {
+      transform: scale(2.4);
+      opacity: 0;
+    }
+  }
+
+  /* ---------- zones ---------- */
+
+  .zones {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: var(--cl-space-3);
+  }
+
+  .zone {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cl-space-2);
+    padding: var(--cl-space-3);
+    background: var(--cl-surface);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-lg);
+    box-shadow: var(--cl-shadow);
+    transition: opacity var(--cl-dur-base) var(--cl-ease);
+  }
+
+  .zone[data-on="false"] {
+    opacity: 0.6;
+  }
+
+  .zone-head {
+    display: flex;
+    align-items: center;
+    gap: var(--cl-space-2);
+  }
+
+  .zone-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--cl-text-sm);
+    font-weight: var(--cl-weight-medium);
+    color: var(--cl-text-muted);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .zone-value {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 2px;
+    color: var(--cl-text);
+    font-family: var(--cl-font-display);
+    font-size: var(--cl-text-xl);
+    font-weight: var(--cl-weight-bold);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .zone-unit {
+    font-size: var(--cl-text-xs);
+    font-weight: var(--cl-weight-regular);
+    color: var(--cl-text-faint);
+  }
+
+  /* ---------- unsupported mic ---------- */
+
+  .support {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--cl-space-2);
+    padding: var(--cl-space-4);
+    background: var(--cl-surface);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-lg);
+    box-shadow: var(--cl-shadow);
+  }
+
+  .support-title {
+    font-size: var(--cl-text-md);
+    font-weight: var(--cl-weight-medium);
+    line-height: 1.2;
+  }
+
+  .support-copy {
+    font-size: var(--cl-text-sm);
+    line-height: 1.45;
+    color: var(--cl-text-muted);
+  }
+
+  .primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    margin-top: var(--cl-space-1);
+    padding: 0 var(--cl-space-4);
+    border: 0;
+    border-radius: var(--cl-radius-md);
+    background: var(--cl-gradient);
+    color: var(--cl-accent-text);
+    font-size: var(--cl-text-sm);
+    font-weight: var(--cl-weight-medium);
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: var(--cl-glow-sm);
+    transition:
+      transform var(--cl-dur-fast) var(--cl-ease),
+      box-shadow var(--cl-dur-fast) var(--cl-ease);
+  }
+
+  .primary:hover {
+    box-shadow: var(--cl-glow-md);
+  }
+
+  .primary:active {
+    transform: scale(0.97);
+  }
+
+  .primary:focus-visible {
+    outline: 2px solid var(--cl-line-strong);
+    outline-offset: 2px;
+  }
+
+  /* ---------- footer ---------- */
+
+  .foot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    min-width: 0;
+    min-height: 14px;
+  }
+
+  .detail {
+    overflow: hidden;
+    font-size: var(--cl-text-xs);
+    color: var(--cl-text-faint);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .is-on .dot::after {
+      animation: none;
+    }
+  }
+</style>

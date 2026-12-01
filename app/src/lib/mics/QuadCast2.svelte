@@ -2,6 +2,47 @@
   // Each instance needs its own gradient/mask ids, or two mics on one page
   // would share defs.
   let instances = 0;
+
+  // Flat-top honeycomb: 7-unit cells, holes ~74% of the cell, thin walls.
+  const HEX_R = 2.6;
+  const CELL_W = 7;
+  const COL = CELL_W * 0.75; // 5.25: centre spacing between neighbouring columns
+  const ROW = CELL_W * (Math.sqrt(3) / 2); // 6.06: row spacing
+  const TILE_W = COL * 2;
+  const TILE_H = ROW * 2;
+  const HEX_HALF_H = HEX_R * (Math.sqrt(3) / 2);
+
+  const round = (value: number) => Math.round(value * 100) / 100;
+
+  const hexAt = (cx: number, cy: number) => {
+    const r = HEX_R;
+    const h = HEX_HALF_H;
+    return (
+      `M${round(cx + r)} ${round(cy)}` +
+      `L${round(cx + r / 2)} ${round(cy + h)}` +
+      `L${round(cx - r / 2)} ${round(cy + h)}` +
+      `L${round(cx - r)} ${round(cy)}` +
+      `L${round(cx - r / 2)} ${round(cy - h)}` +
+      `L${round(cx + r / 2)} ${round(cy - h)}Z`
+    );
+  };
+
+  // Two columns of cells plus the half-cells on the tile seams, so the mesh
+  // repeats without gaps.
+  const HONEYCOMB = (
+    [
+      [0, 0],
+      [0, 1],
+      [0, 2],
+      [1, 0.5],
+      [1, 1.5],
+      [2, 0],
+      [2, 1],
+      [2, 2],
+    ] as Array<[number, number]>
+  )
+    .map(([col, row]) => hexAt(col * COL, row * ROW))
+    .join("");
 </script>
 
 <script lang="ts">
@@ -19,79 +60,99 @@
 
   const uid = `q2-${++instances}`;
 
-  /** The capsule outline: rounded top, slightly rounded bottom edge. */
-  const CAPSULE = "M60 64A40 40 0 0 1 140 64V311Q140 320 131 320H69Q60 320 60 311Z";
+  /** Straight cylinder: flat top (r6), rounded feet. */
+  const BODY =
+    "M51 10H149A6 6 0 0 1 155 16V304A6 6 0 0 1 149 310H51A6 6 0 0 1 45 304V16A6 6 0 0 1 51 10Z";
+  /** Frosted cap band, y 10-17. */
+  const RIM = "M51 10H149A6 6 0 0 1 155 16V17H45V16A6 6 0 0 1 51 10Z";
 
-  // Grille spans the upper 62% of the body; the zones meet at 55% of it.
-  const GRILLE = { x: 60, y: 24, w: 80, h: 184 };
-  const SPLIT_TOP = GRILLE.y + GRILLE.h * 0.55 - 21; // fade starts just above the seam
-  const SPLIT_BOTTOM = GRILLE.y + GRILLE.h * 0.55 + 21;
+  /** Light lives here and nowhere else: the grille only. */
+  const GRILLE = { x: 45, y: 17, w: 110, h: 143 };
+  const SPLIT = 88;
+  const FADE = 10;
+  const SEAM_TOP = SPLIT - FADE / 2;
+  const SEAM_BOTTOM = SPLIT + FADE / 2;
+
+  /**
+   * Shock-mount rings: ellipses around the body, split into the half that
+   * passes behind the cylinder (upper arc) and the half in front (lower arc).
+   */
+  const RING_TOP_BACK = "M8 165A92 10 0 0 1 192 165";
+  const RING_TOP_FRONT = "M8 165A92 10 0 0 0 192 165";
+  const RING_BOTTOM_BACK = "M8 218A92 10 0 0 1 192 218";
+  const RING_BOTTOM_FRONT = "M8 218A92 10 0 0 0 192 218";
 
   const clamp = (value: number) => Math.min(100, Math.max(0, value));
   let topLevel = $derived(clamp(top) / 100);
   let bottomLevel = $derived(clamp(bottom) / 100);
-  // The bloom is softer than the fill and eases on its own; at 100% it is
-  // strong, at 15% barely there.
-  let topBloom = $derived(0.72 * topLevel);
-  let bottomBloom = $derived(0.72 * bottomLevel);
+  // The bloom is softer than the fill and eases on its own.
+  let topBloom = $derived(0.9 * topLevel);
+  let bottomBloom = $derived(0.9 * bottomLevel);
 </script>
 
 <svg
   class="quadcast2"
   class:finish-frost={finish === "frost"}
-  viewBox="0 0 200 460"
+  viewBox="0 0 200 385"
   role="img"
   aria-label="HyperX QuadCast 2 microphone"
 >
   <defs>
-    <!-- Cylindrical body shading, darker at the edges than down the middle. -->
+    <!-- Cylindrical shading: highlight on the left third, darker right edge. -->
     <linearGradient id={`${uid}-body`} x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" style="stop-color: var(--body-edge)" />
-      <stop offset="0.14" style="stop-color: var(--body-2)" />
-      <stop offset="0.42" style="stop-color: var(--body-1)" />
-      <stop offset="0.74" style="stop-color: var(--body-2)" />
+      <stop offset="0.1" style="stop-color: var(--body-2)" />
+      <stop offset="0.3" style="stop-color: var(--body-hi)" />
+      <stop offset="0.56" style="stop-color: var(--body-1)" />
+      <stop offset="0.82" style="stop-color: var(--body-3)" />
       <stop offset="1" style="stop-color: var(--body-edge)" />
     </linearGradient>
-    <linearGradient id={`${uid}-collar`} x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" style="stop-color: var(--collar-1)" />
-      <stop offset="0.55" style="stop-color: var(--collar-2)" />
-      <stop offset="1" style="stop-color: var(--collar-3)" />
+    <linearGradient id={`${uid}-rim`} x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" style="stop-color: var(--body-edge)" />
+      <stop offset="0.28" style="stop-color: var(--rim-1)" />
+      <stop offset="0.6" style="stop-color: var(--rim-2)" />
+      <stop offset="1" style="stop-color: var(--body-edge)" />
     </linearGradient>
     <linearGradient id={`${uid}-stem`} x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" style="stop-color: var(--body-edge)" />
-      <stop offset="0.35" style="stop-color: var(--body-1)" />
-      <stop offset="0.7" style="stop-color: var(--body-2)" />
-      <stop offset="1" style="stop-color: var(--body-edge)" />
+      <stop offset="0" style="stop-color: var(--stem-edge)" />
+      <stop offset="0.3" style="stop-color: var(--stem-1)" />
+      <stop offset="0.75" style="stop-color: var(--stem-2)" />
+      <stop offset="1" style="stop-color: var(--stem-edge)" />
     </linearGradient>
     <linearGradient id={`${uid}-base`} x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" style="stop-color: var(--base-edge)" />
-      <stop offset="0.3" style="stop-color: var(--base-1)" />
-      <stop offset="0.62" style="stop-color: var(--base-2)" />
+      <stop offset="0.28" style="stop-color: var(--base-1)" />
+      <stop offset="0.66" style="stop-color: var(--base-2)" />
       <stop offset="1" style="stop-color: var(--base-edge)" />
     </linearGradient>
-    <radialGradient id={`${uid}-knob`} cx="0.38" cy="0.32" r="0.78">
+    <radialGradient id={`${uid}-knob`} cx="0.38" cy="0.3" r="0.8">
       <stop offset="0" style="stop-color: var(--knob-1)" />
-      <stop offset="0.7" style="stop-color: var(--knob-2)" />
+      <stop offset="0.68" style="stop-color: var(--knob-2)" />
       <stop offset="1" style="stop-color: var(--knob-3)" />
     </radialGradient>
-    <linearGradient id={`${uid}-sensor`} x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" style="stop-color: var(--sensor-2)" />
-      <stop offset="0.5" style="stop-color: var(--sensor-1)" />
-      <stop offset="1" style="stop-color: var(--sensor-2)" />
-    </linearGradient>
 
-    <!-- LED colour: fixed per finish, a bright core with warmer edges. -->
-    <linearGradient id={`${uid}-led`} x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" style="stop-color: var(--led-edge)" />
-      <stop offset="0.3" style="stop-color: var(--led-core)" />
-      <stop offset="0.7" style="stop-color: var(--led-core)" />
-      <stop offset="1" style="stop-color: var(--led-edge)" />
+    <!-- LED colour: bright at the core, hotter in the middle of the grille. -->
+    <radialGradient id={`${uid}-led`} cx="0.5" cy="0.5" r="0.6">
+      <stop offset="0" style="stop-color: var(--led-hot)" />
+      <stop offset="0.55" style="stop-color: var(--led)" />
+      <stop offset="1" style="stop-color: var(--led)" />
+    </radialGradient>
+    <linearGradient
+      id={`${uid}-rim-light`}
+      gradientUnits="userSpaceOnUse"
+      x1="0"
+      y1="10"
+      x2="0"
+      y2="17"
+    >
+      <stop offset="0" style="stop-color: var(--led)" stop-opacity="0.25" />
+      <stop offset="1" style="stop-color: var(--led-hot)" stop-opacity="0.85" />
     </linearGradient>
     <linearGradient id={`${uid}-wave`} x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" style="stop-color: var(--led-core)" stop-opacity="0" />
-      <stop offset="0.45" style="stop-color: var(--led-core)" stop-opacity="0.95" />
-      <stop offset="0.6" style="stop-color: var(--led-edge)" stop-opacity="0.55" />
-      <stop offset="1" style="stop-color: var(--led-core)" stop-opacity="0" />
+      <stop offset="0" style="stop-color: var(--led-hot)" stop-opacity="0" />
+      <stop offset="0.45" style="stop-color: var(--led-hot)" stop-opacity="0.95" />
+      <stop offset="0.6" style="stop-color: var(--led)" stop-opacity="0.55" />
+      <stop offset="1" style="stop-color: var(--led)" stop-opacity="0" />
     </linearGradient>
 
     <!-- Soft seam where the two zones meet, so they blend like diffused LEDs. -->
@@ -99,9 +160,9 @@
       id={`${uid}-top-fade`}
       gradientUnits="userSpaceOnUse"
       x1="0"
-      y1={SPLIT_TOP}
+      y1={SEAM_TOP}
       x2="0"
-      y2={SPLIT_BOTTOM}
+      y2={SEAM_BOTTOM}
     >
       <stop offset="0" stop-color="#fff" />
       <stop offset="1" stop-color="#000" />
@@ -110,150 +171,227 @@
       id={`${uid}-bottom-fade`}
       gradientUnits="userSpaceOnUse"
       x1="0"
-      y1={SPLIT_TOP}
+      y1={SEAM_TOP}
       x2="0"
-      y2={SPLIT_BOTTOM}
+      y2={SEAM_BOTTOM}
     >
       <stop offset="0" stop-color="#000" />
       <stop offset="1" stop-color="#fff" />
     </linearGradient>
-    <mask id={`${uid}-top-mask`} maskUnits="userSpaceOnUse" x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h}>
-      <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill={`url(#${uid}-top-fade)`} />
-    </mask>
     <mask
-      id={`${uid}-bottom-mask`}
+      id={`${uid}-top-zone`}
       maskUnits="userSpaceOnUse"
       x={GRILLE.x}
       y={GRILLE.y}
       width={GRILLE.w}
       height={GRILLE.h}
     >
-      <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill={`url(#${uid}-bottom-fade)`} />
+      <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill={`url(#${uid}-top-fade)`} />
+    </mask>
+    <mask
+      id={`${uid}-bottom-zone`}
+      maskUnits="userSpaceOnUse"
+      x={GRILLE.x}
+      y={GRILLE.y}
+      width={GRILLE.w}
+      height={GRILLE.h}
+    >
+      <rect
+        x={GRILLE.x}
+        y={GRILLE.y}
+        width={GRILLE.w}
+        height={GRILLE.h}
+        fill={`url(#${uid}-bottom-fade)`}
+      />
     </mask>
 
-    <!-- Fine staggered perforation. Black dots are holes cut out of the mask. -->
-    <pattern id={`${uid}-holes`} width="6" height="10.4" patternUnits="userSpaceOnUse">
-      <circle cx="3" cy="2.6" r="1.25" fill="#000" />
-      <circle cx="0" cy="7.8" r="1.25" fill="#000" />
-      <circle cx="6" cy="7.8" r="1.25" fill="#000" />
+    <!-- Honeycomb: white where light shows through, black where the walls are. -->
+    <pattern
+      id={`${uid}-holes`}
+      x={GRILLE.x + 0.25}
+      y={GRILLE.y}
+      width={TILE_W}
+      height={TILE_H}
+      patternUnits="userSpaceOnUse"
+    >
+      <path d={HONEYCOMB} fill="#fff" />
     </pattern>
-    <mask id={`${uid}-mesh-mask`} maskUnits="userSpaceOnUse" x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h}>
+    <pattern
+      id={`${uid}-walls`}
+      x={GRILLE.x + 0.25}
+      y={GRILLE.y}
+      width={TILE_W}
+      height={TILE_H}
+      patternUnits="userSpaceOnUse"
+    >
+      <path d={HONEYCOMB} fill="#000" />
+    </pattern>
+    <mask
+      id={`${uid}-holes-mask`}
+      maskUnits="userSpaceOnUse"
+      x={GRILLE.x}
+      y={GRILLE.y}
+      width={GRILLE.w}
+      height={GRILLE.h}
+    >
+      <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill="#000" />
+      <rect
+        x={GRILLE.x}
+        y={GRILLE.y}
+        width={GRILLE.w}
+        height={GRILLE.h}
+        fill={`url(#${uid}-holes)`}
+      />
+    </mask>
+    <mask
+      id={`${uid}-walls-mask`}
+      maskUnits="userSpaceOnUse"
+      x={GRILLE.x}
+      y={GRILLE.y}
+      width={GRILLE.w}
+      height={GRILLE.h}
+    >
       <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill="#fff" />
-      <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill={`url(#${uid}-holes)`} />
+      <rect
+        x={GRILLE.x}
+        y={GRILLE.y}
+        width={GRILLE.w}
+        height={GRILLE.h}
+        fill={`url(#${uid}-walls)`}
+      />
     </mask>
 
     <clipPath id={`${uid}-grille`}>
-      <path d={CAPSULE} />
+      <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} />
+    </clipPath>
+    <!-- The bloom may only spill out around the grille, never past the mount. -->
+    <clipPath id={`${uid}-bloom-clip`}>
+      <rect x="30" y="2" width="140" height="166" />
     </clipPath>
 
-    <filter id={`${uid}-bloom`} x="-90%" y="-70%" width="280%" height="240%">
-      <feGaussianBlur stdDeviation="15" />
+    <filter id={`${uid}-bloom`} x="-80%" y="-60%" width="260%" height="220%">
+      <feGaussianBlur stdDeviation="12" />
     </filter>
   </defs>
 
-  <!-- Outer bloom: the zone light spilling out of the capsule. -->
-  <g class="bloom" aria-hidden="true">
+  <!-- Outer bloom: a soft halo around the grille, under the body and mount.
+       Each zone's blur is a static layer of its own; only the wrapper opacity
+       transitions, so the filter raster is kept instead of being rebuilt and
+       then popping back in at full quality when the glow settles. -->
+  <g class="bloom" clip-path={`url(#${uid}-bloom-clip)`} aria-hidden="true">
     {#if mode === "custom"}
-      <ellipse
-        cx="100"
-        cy="74"
-        rx="56"
-        ry="62"
-        fill="var(--led-bloom)"
-        filter={`url(#${uid}-bloom)`}
-        style:opacity={topBloom}
-      />
-      <ellipse
-        cx="100"
-        cy="168"
-        rx="52"
-        ry="52"
-        fill="var(--led-bloom)"
-        filter={`url(#${uid}-bloom)`}
-        style:opacity={bottomBloom}
-      />
+      <g class="bloom-layer" style:opacity={topBloom}>
+        <g class="bloom-blur" filter={`url(#${uid}-bloom)`}>
+          <rect
+            x={GRILLE.x}
+            y={GRILLE.y}
+            width={GRILLE.w}
+            height={SEAM_BOTTOM - GRILLE.y}
+            fill="var(--led-bloom)"
+          />
+        </g>
+      </g>
+      <g class="bloom-layer" style:opacity={bottomBloom}>
+        <g class="bloom-blur" filter={`url(#${uid}-bloom)`}>
+          <rect
+            x={GRILLE.x}
+            y={SEAM_TOP}
+            width={GRILLE.w}
+            height={GRILLE.y + GRILLE.h - SEAM_TOP}
+            fill="var(--led-bloom)"
+          />
+        </g>
+      </g>
     {:else}
       <g class="wave-move">
-        <ellipse
-          cx="100"
-          cy="52"
-          rx="52"
-          ry="48"
-          fill="var(--led-bloom)"
-          filter={`url(#${uid}-bloom)`}
-          opacity="0.4"
-        />
+        <g class="bloom-blur" filter={`url(#${uid}-bloom)`}>
+          <ellipse
+            cx="100"
+            cy="60"
+            rx="55"
+            ry="42"
+            fill="var(--led-bloom)"
+            opacity="0.45"
+          />
+        </g>
       </g>
     {/if}
   </g>
 
-  <!-- Shock mount arms, behind the capsule. -->
-  <g class="mount" fill="none" stroke="var(--mount)" stroke-width="7" stroke-linecap="round">
-    <path d="M63 296 L26 246" />
-    <path d="M63 299 L26 346" />
-    <path d="M137 296 L174 246" />
-    <path d="M137 299 L174 346" />
-  </g>
-  <g class="mount" fill="none" stroke="var(--mount-cord)" stroke-width="3.4" stroke-linecap="round">
-    <path d="M26 246 C19 280 19 312 26 346" />
-    <path d="M174 246 C181 280 181 312 174 346" />
-    <path d="M26 346 C27 378 38 404 54 422" />
-    <path d="M174 346 C173 378 162 404 146 422" />
+  <!-- Shock mount, back halves: the top arc of each ring passes behind the
+       cylinder and shows only where it is clear of the body. -->
+  <g class="mount-back" fill="none" stroke="var(--ring-back)" stroke-width="6">
+    <path d={RING_TOP_BACK} />
+    <path d={RING_BOTTOM_BACK} />
   </g>
 
-  <!-- Stem and base, slightly seen from above. -->
-  <path d="M89 316V420Q89 430 100 430Q111 430 111 420V316Z" fill={`url(#${uid}-stem)`} />
-  <path d="M92.5 326V414" stroke="var(--sheen)" stroke-width="1.4" opacity="0.5" />
-  <ellipse cx="100" cy="433" rx="76" ry="20" fill="var(--base-edge)" />
-  <ellipse cx="100" cy="429" rx="69" ry="14.5" fill={`url(#${uid}-base)`} />
-  <ellipse
-    cx="100"
-    cy="426.5"
-    rx="58"
-    ry="9"
+  <!-- Elastic suspension: two thin crossed bands per side, between the rings
+       and outside the body. -->
+  <g
+    class="mount-band"
     fill="none"
-    stroke="var(--edge)"
-    stroke-width="0.9"
-    opacity="0.55"
-  />
-
-  <!-- Capsule body -->
-  <path d={CAPSULE} fill={`url(#${uid}-body)`} stroke="var(--edge)" stroke-width="1.3" />
-  <path
-    d="M65 84A37 37 0 0 1 94 27"
-    fill="none"
-    stroke="var(--sheen)"
-    stroke-width="1.7"
+    stroke="var(--strut)"
+    stroke-width="2.4"
     stroke-linecap="round"
-    opacity="0.65"
+  >
+    <path d="M14 169 42 214" />
+    <path d="M42 169 14 214" />
+    <path d="M186 169 158 214" />
+    <path d="M158 169 186 214" />
+  </g>
+
+  <!-- Cylinder body: grille on top, matte lower body. -->
+  <path
+    d={BODY}
+    fill={`url(#${uid}-body)`}
+    stroke="var(--edge)"
+    stroke-width="1.2"
+    stroke-linejoin="round"
+  />
+  <path d={RIM} fill={`url(#${uid}-rim)`} />
+  <path
+    d={RIM}
+    fill={`url(#${uid}-rim-light)`}
+    style:opacity={topLevel * 0.5}
   />
 
-  <!-- Grille: dark mesh, the zone glow behind it, and the holes on top. -->
+  <!-- Grille: dark holes, the zone light inside them, mesh walls on top. -->
   <g clip-path={`url(#${uid}-grille)`}>
-    <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill="var(--mesh-under)" />
+    <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height={GRILLE.h} fill="var(--hole)" />
 
     {#if mode === "custom"}
-      <rect
-        x={GRILLE.x}
-        y={GRILLE.y}
-        width={GRILLE.w}
-        height={GRILLE.h}
-        fill={`url(#${uid}-led)`}
-        mask={`url(#${uid}-top-mask)`}
-        style:opacity={topLevel}
-      />
-      <rect
-        x={GRILLE.x}
-        y={GRILLE.y}
-        width={GRILLE.w}
-        height={GRILLE.h}
-        fill={`url(#${uid}-led)`}
-        mask={`url(#${uid}-bottom-mask)`}
-        style:opacity={bottomLevel}
-      />
+      <g mask={`url(#${uid}-top-zone)`}>
+        <rect
+          x={GRILLE.x}
+          y={GRILLE.y}
+          width={GRILLE.w}
+          height={GRILLE.h}
+          fill={`url(#${uid}-led)`}
+          mask={`url(#${uid}-holes-mask)`}
+          style:opacity={topLevel}
+        />
+      </g>
+      <g mask={`url(#${uid}-bottom-zone)`}>
+        <rect
+          x={GRILLE.x}
+          y={GRILLE.y}
+          width={GRILLE.w}
+          height={GRILLE.h}
+          fill={`url(#${uid}-led)`}
+          mask={`url(#${uid}-holes-mask)`}
+          style:opacity={bottomLevel}
+        />
+      </g>
     {:else}
       <g class="wave-move">
-        <rect x={GRILLE.x} y={GRILLE.y} width={GRILLE.w} height="64" fill={`url(#${uid}-wave)`} />
+        <rect
+          x={GRILLE.x}
+          y={GRILLE.y}
+          width={GRILLE.w}
+          height="90"
+          fill={`url(#${uid}-wave)`}
+          mask={`url(#${uid}-holes-mask)`}
+        />
       </g>
     {/if}
 
@@ -262,56 +400,48 @@
       y={GRILLE.y}
       width={GRILLE.w}
       height={GRILLE.h}
-      fill="var(--mesh-over)"
-      mask={`url(#${uid}-mesh-mask)`}
-      opacity="0.56"
+      fill={`url(#${uid}-body)`}
+      mask={`url(#${uid}-walls-mask)`}
     />
+    <path d="M46 17H154" stroke="var(--edge)" stroke-width="0.8" opacity="0.35" />
   </g>
 
-  <!-- Solid collar band between grille and lower body. -->
-  <path
-    d="M60 206H140V224Q140 234 130 234H70Q60 234 60 224Z"
-    fill={`url(#${uid}-collar)`}
-    stroke="var(--edge)"
-    stroke-width="1"
-  />
-  <path d="M62 207.5H138" stroke="var(--sheen)" stroke-width="1" opacity="0.45" />
+  <!-- Shock mount, front halves: the bottom arc of each ring runs over the
+       body, so the ring reads as wrapping around the cylinder. -->
+  <g class="mount-front" fill="none" stroke="var(--ring)" stroke-width="6">
+    <path d={RING_TOP_FRONT} />
+    <path d={RING_BOTTOM_FRONT} />
+  </g>
+  <g
+    class="mount-front"
+    fill="none"
+    stroke="var(--ring-hi)"
+    stroke-width="1.8"
+    opacity="0.5"
+    transform="translate(0 -1.7)"
+  >
+    <path d={RING_TOP_FRONT} />
+    <path d={RING_BOTTOM_FRONT} />
+  </g>
+
+  <!-- Clips where each ring crosses the body's left and right edges. -->
+  <g class="mount-clip" stroke="var(--ring-clip)" stroke-width="5.5" stroke-linecap="round">
+    <line x1="45" y1="158" x2="45" y2="172" />
+    <line x1="155" y1="158" x2="155" y2="172" />
+    <line x1="45" y1="211" x2="45" y2="225" />
+    <line x1="155" y1="211" x2="155" y2="225" />
+  </g>
 
   <!-- Gain knob, centred on the lower body. -->
-  <circle cx="100" cy="272" r="18" fill={`url(#${uid}-knob)`} stroke="var(--edge)" stroke-width="1.2" />
-  <circle cx="100" cy="272" r="13.2" fill="none" stroke="var(--sheen)" stroke-width="1" opacity="0.65" />
-  <path
-    d="M100 259.5V266"
-    stroke="var(--knob-mark)"
-    stroke-width="2.2"
-    stroke-linecap="round"
-  />
+  <circle cx="100" cy="262" r="14" fill={`url(#${uid}-knob)`} stroke="var(--edge)" stroke-width="1.1" />
+  <circle cx="100" cy="262" r="9" fill="none" stroke="var(--knob-mark)" stroke-width="0.9" opacity="0.7" />
+  <path d="M100 249.5V253.5" stroke="var(--knob-mark)" stroke-width="2" stroke-linecap="round" />
 
-  <!-- Shock mount ring gripping the lower body. -->
-  <rect
-    x="56"
-    y="292"
-    width="88"
-    height="15"
-    rx="7.5"
-    fill={`url(#${uid}-collar)`}
-    stroke="var(--edge)"
-    stroke-width="1.1"
-  />
-  <circle cx="61.5" cy="299.5" r="2" fill="var(--mount-cord)" />
-  <circle cx="138.5" cy="299.5" r="2" fill="var(--mount-cord)" />
-
-  <!-- Flat tap-to-mute sensor on top of the dome. -->
-  <ellipse
-    cx="100"
-    cy="31"
-    rx="25"
-    ry="6.6"
-    fill={`url(#${uid}-sensor)`}
-    stroke="var(--edge)"
-    stroke-width="0.9"
-  />
-  <ellipse cx="100" cy="30.2" rx="15" ry="3" fill="none" stroke="var(--sheen)" stroke-width="0.8" opacity="0.6" />
+  <!-- Stem and base. -->
+  <rect x="91" y="310" width="18" height="50" rx="1.5" fill={`url(#${uid}-stem)`} />
+  <rect x="97" y="318" width="6" height="34" rx="1" fill="var(--slot)" />
+  <ellipse cx="100" cy="368" rx="75" ry="11" fill="var(--base-edge)" />
+  <ellipse cx="100" cy="365.5" rx="66" ry="8.5" fill={`url(#${uid}-base)`} />
 </svg>
 
 <style>
@@ -321,63 +451,79 @@
     height: 100%;
     overflow: visible;
 
-    /* Black finish: charcoal greys from the design tokens. */
-    --body-1: var(--cl-line-strong, #3a3f4b);
-    --body-2: var(--cl-line, #2a2e38);
-    --body-edge: #14171d;
-    --collar-1: var(--cl-line, #2a2e38);
-    --collar-2: var(--cl-raised, #1d2129);
-    --collar-3: #101318;
-    --base-1: var(--cl-raised, #1d2129);
-    --base-2: var(--cl-line, #2a2e38);
-    --base-edge: var(--cl-line-strong, #3a3f4b);
-    --knob-1: var(--cl-line-strong, #3a3f4b);
-    --knob-2: var(--cl-raised, #1d2129);
-    --knob-3: #0f1217;
-    --knob-mark: var(--cl-line-strong, #3a3f4b);
-    --sensor-1: var(--cl-line-strong, #3a3f4b);
-    --sensor-2: var(--cl-raised, #1d2129);
-    --mesh-under: var(--cl-line, #2a2e38);
-    --mesh-over: #101318;
-    --edge: var(--cl-line-strong, #3a3f4b);
-    --mount: var(--cl-line, #2a2e38);
-    --mount-cord: var(--cl-line-strong, #3a3f4b);
-    --sheen: rgb(255 255 255 / 0.16);
-    --led-core: #ff2a1a;
-    --led-edge: #ff5a36;
+    /* Black finish: charcoal greys. */
+    --body-1: #2a2d33;
+    --body-2: #24272c;
+    --body-3: #1d1f24;
+    --body-hi: #363a41;
+    --body-edge: #15171b;
+    --rim-1: #34383f;
+    --rim-2: #3d424a;
+    --hole: #141518;
+    --bar: #2f333a;
+    --bar-top: #4a4f58;
+    --ring: var(--bar);
+    --ring-hi: var(--bar-top);
+    --ring-back: #1b1e23;
+    --ring-clip: #15171b;
+    --strut: #282c32;
+    --stem-1: #2c3037;
+    --stem-2: #1f2228;
+    --stem-edge: #15171b;
+    --slot: #131518;
+    --base-1: #2c3037;
+    --base-2: #24272d;
+    --base-edge: #1a1d22;
+    --knob-1: #3a3e45;
+    --knob-2: #262a30;
+    --knob-3: #16181d;
+    --knob-mark: #5a6069;
+    --edge: #101216;
+    --led: #ff2a1a;
+    --led-hot: #ff6a4a;
     --led-bloom: #ff4330;
   }
 
-  /* Frost finish: light grey body, ice-blue LEDs. */
+  /* Frost finish: white/light greys, ice-blue LEDs. */
   .finish-frost {
-    --body-1: var(--cl-text, #eceef3);
-    --body-2: color-mix(in srgb, var(--cl-text, #eceef3) 78%, var(--cl-text-faint, #646b78));
-    --body-edge: color-mix(in srgb, var(--cl-text-faint, #646b78) 72%, #fff);
-    --collar-1: color-mix(in srgb, var(--cl-text, #eceef3) 72%, var(--cl-text-faint, #646b78));
-    --collar-2: var(--cl-text, #eceef3);
-    --collar-3: color-mix(in srgb, var(--cl-text, #eceef3) 62%, var(--cl-text-faint, #646b78));
-    --base-1: var(--cl-text, #eceef3);
-    --base-2: color-mix(in srgb, var(--cl-text, #eceef3) 80%, var(--cl-text-faint, #646b78));
-    --base-edge: var(--cl-text-faint, #646b78);
-    --knob-1: #fff;
-    --knob-2: var(--cl-text, #eceef3);
-    --knob-3: color-mix(in srgb, var(--cl-text, #eceef3) 60%, var(--cl-text-faint, #646b78));
-    --knob-mark: var(--cl-text-faint, #646b78);
-    --sensor-1: #fff;
-    --sensor-2: color-mix(in srgb, var(--cl-text, #eceef3) 76%, var(--cl-text-faint, #646b78));
-    --mesh-under: color-mix(in srgb, var(--cl-text, #eceef3) 82%, var(--cl-text-faint, #646b78));
-    --mesh-over: color-mix(in srgb, var(--cl-text-faint, #646b78) 58%, #fff);
-    --edge: color-mix(in srgb, var(--cl-text-faint, #646b78) 68%, #fff);
-    --mount: color-mix(in srgb, var(--cl-text, #eceef3) 66%, var(--cl-text-faint, #646b78));
-    --mount-cord: color-mix(in srgb, var(--cl-text-faint, #646b78) 70%, #fff);
-    --sheen: rgb(255 255 255 / 0.75);
-    --led-core: #9fdcff;
-    --led-edge: #d9f3ff;
-    --led-bloom: #9fdcff;
+    --body-1: #e9ebef;
+    --body-2: #dfe2e7;
+    --body-3: #d5d9df;
+    --body-hi: #f7f8fa;
+    --body-edge: #b6bbc3;
+    --rim-1: #f2f3f6;
+    --rim-2: #fbfcfd;
+    --hole: #a3a9b3;
+    --bar: #f4f5f7;
+    --bar-top: #ffffff;
+    --ring: var(--bar);
+    --ring-hi: var(--bar-top);
+    --ring-back: #c9cdd4;
+    --ring-clip: #a3a9b3;
+    --strut: #e2e5ea;
+    --stem-1: #e9ebef;
+    --stem-2: #d5d9df;
+    --stem-edge: #b6bbc3;
+    --slot: #bcc1c9;
+    --base-1: #e9ebef;
+    --base-2: #d5d9df;
+    --base-edge: #b6bbc3;
+    --knob-1: #ffffff;
+    --knob-2: #eceef2;
+    --knob-3: #cfd3da;
+    --knob-mark: #8f959f;
+    --edge: #b0b5be;
+    --led: #9fdcff;
+    --led-hot: #d9f3ff;
+    --led-bloom: #7ccfff;
   }
 
-  /* Only the bloom eases; the zone fills follow the props immediately. */
-  .bloom ellipse {
+  /* Only the wrapper opacity eases; the blurred layer and its filter never
+     change, so the same raster is reused and the glow does not visibly
+     re-render at full quality when the transition settles. The zone fills
+     follow the props immediately, with no transition of their own. */
+  .bloom-layer {
+    will-change: opacity;
     transition: opacity var(--cl-dur-glow, 600ms) var(--cl-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
@@ -391,7 +537,7 @@
       transform: translateY(0);
     }
     50% {
-      transform: translateY(120px);
+      transform: translateY(53px);
     }
     100% {
       transform: translateY(0);
@@ -401,8 +547,8 @@
   @media (prefers-reduced-motion: reduce) {
     .wave-move {
       animation: none;
-      transform: translateY(58px);
-      opacity: 0.4;
+      transform: translateY(24px);
+      opacity: 0.45;
     }
   }
 </style>
