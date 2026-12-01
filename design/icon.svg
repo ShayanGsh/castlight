@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="0.5" cy="0.38" r="0.85">
+      <stop offset="0" stop-color="#181b23"/>
+      <stop offset="1" stop-color="#12141a"/>
+    </radialGradient>
+
+    <linearGradient id="lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="0.55" stop-color="#ff8a3d"/>
+      <stop offset="1" stop-color="#ff4d2e"/>
+    </linearGradient>
+
+    <linearGradient id="dim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2e38"/>
+      <stop offset="1" stop-color="#20242c"/>
+    </linearGradient>
+
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="36"/>
+    </filter>
+  </defs>
+
+  <!-- background -->
+  <rect x="0" y="0" width="1024" height="1024" rx="220" fill="url(#bg)"/>
+
+  <!-- soft warm halo from the lit half -->
+  <path d="M 362 462 L 362 362 A 150 150 0 0 1 662 362 L 662 462 Z"
+        fill="url(#lit)" opacity="0.55" filter="url(#glow)"/>
+
+  <!-- mic stand: short stem + base -->
+  <rect x="456" y="700" width="112" height="76" rx="32" fill="#2a2e38"/>
+  <rect x="372" y="760" width="280" height="64" rx="32" fill="#2a2e38"/>
+
+  <!-- capsule: dark lower half -->
+  <rect x="362" y="212" width="300" height="500" rx="150" fill="url(#dim)"/>
+
+  <!-- capsule: lit upper half -->
+  <path d="M 362 462 L 362 362 A 150 150 0 0 1 662 362 L 662 462 Z" fill="url(#lit)"/>
+</svg>

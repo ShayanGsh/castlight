@@ -11,6 +11,8 @@ node_modules/
 *.log
 /.workers/
 /QuadCastLight/
+/design/icons/
+/.claude/
 .DS_Store
 Thumbs.db
 .vscode/*
