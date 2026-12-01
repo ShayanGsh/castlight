@@ -1,199 +1,411 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
+  import { fly } from "svelte/transition";
 
-  type Mode = "install" | "update" | "uninstall";
-  type Phase = "loading" | "idle" | "working" | "done" | "error";
+  import * as api from "./lib/api";
+  import AppIcon from "./lib/AppIcon.svelte";
+  import Button from "./lib/Button.svelte";
+  import Toggle from "./lib/Toggle.svelte";
+  import { ease, reducedMotion, tokenMs } from "./lib/motion";
 
-  interface Info {
-    mode: Mode;
-    version: string;
-    installed_version: string | null;
-    payload_size: number;
-    dev_build: boolean;
-    app_running: boolean;
-  }
+  type View =
+    | "loading"
+    | "welcome"
+    | "installing"
+    | "installing-uninstall"
+    | "done"
+    | "removed"
+    | "error"
+    | "confirm-uninstall";
 
-  interface Progress {
-    step: string;
-    percent: number;
-  }
-
-  let info = $state<Info | null>(null);
-  let phase = $state<Phase>("loading");
+  let info = $state<api.Info | null>(null);
+  let view = $state<View>("loading");
   let progress = $state(0);
+  let shown = $state(0);
   let step = $state("");
-  let error = $state("");
+  let errorMessage = $state("");
+
+  let optionsOpen = $state(false);
+  let startWithWindows = $state(true);
+  let desktopShortcut = $state(false);
   let removeSettings = $state(false);
 
-  const isUninstall = $derived(info?.mode === "uninstall");
-  const isUpdate = $derived(info?.mode === "update");
-  const title = $derived(
-    isUninstall ? "Uninstall Castlight" : isUpdate ? "Update Castlight" : "Install Castlight",
+  const isWorking = $derived(view === "installing" || view === "installing-uninstall");
+  const wasUpdate = $derived(
+    info !== null && info.installed_version !== null && info.installed_version !== info.version,
   );
 
-  onMount(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
+  const title = $derived.by(() => {
+    if (!info) return "";
+    if (info.dev_build) return "Developer build: nothing to install";
+    if (!info.installed_version) return "Install Castlight";
+    if (info.installed_version === info.version) return "Reinstall Castlight";
+    return "Update Castlight";
+  });
 
-    (async () => {
-      unlisten = await listen<Progress>("progress", (event) => {
-        progress = event.payload.percent;
-        step = event.payload.step;
-      });
+  const primaryLabel = $derived.by(() => {
+    if (!info || !info.installed_version) return "Install";
+    if (info.installed_version === info.version) return "Reinstall";
+    return "Update";
+  });
+
+  const versionLine = $derived.by(() => {
+    if (!info) return "";
+    if (info.dev_build) return "This setup was built without an application payload.";
+    if (!info.installed_version) return `Version ${info.version}`;
+    if (info.installed_version === info.version) {
+      return `Version ${info.version} is already installed`;
+    }
+    return `${info.installed_version} → ${info.version}`;
+  });
+
+  const stepText = $derived(step ? friendlyStep(step) : "Preparing files");
+  const percent = $derived(Math.round(shown));
+
+  const STEP_TEXT: Record<string, string> = {
+    "Closing Castlight": "Closing Castlight",
+    "Removing the old version": "Removing the old version",
+    "Writing Castlight": "Copying files",
+    "Writing the uninstaller": "Creating the uninstaller",
+    "Updating shortcuts": "Creating shortcuts",
+    "Updating the registry": "Registering Castlight",
+    "Updating startup": "Updating startup",
+    "Removing files": "Removing files",
+    "Removing settings": "Removing settings",
+    "Cleaning up": "Cleaning up",
+    Done: "Finishing up",
+  };
+
+  function friendlyStep(value: string): string {
+    return STEP_TEXT[value] ?? value;
+  }
+
+  /** Keep only the first line of a command error: never a stack trace. */
+  function shortError(error: unknown): string {
+    const raw =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string"
+          ? error
+          : String(error);
+    const line = raw.split(/\r?\n/)[0].replace(/^Error:\s*/i, "").trim();
+    if (!line) return "The setup could not finish.";
+    return line.length > 180 ? `${line.slice(0, 177)}…` : line;
+  }
+
+  function pause(ms: number): Promise<void> {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  async function load() {
+    try {
+      info = await api.getInfo();
+      view = info.mode === "uninstall" ? "confirm-uninstall" : "welcome";
+
+      const auto = await api.autoRun();
+      if (!auto || info.dev_build) return;
+      await pause(200);
+      if (auto === "install") void startInstall();
+      else void startUninstall();
+    } catch (error) {
+      info = null;
+      errorMessage = shortError(error);
+      view = "error";
+    }
+  }
+
+  onMount(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    void (async () => {
       try {
-        const result = await invoke<Info>("get_info");
-        if (!cancelled) {
-          info = result;
-          phase = "idle";
-        }
-      } catch (e) {
-        if (!cancelled) {
-          error = String(e);
-          phase = "error";
-        }
+        unlisten = await api.subscribeProgress((event) => {
+          progress = event.percent;
+          step = event.step;
+        });
+      } catch {
+        // The install commands still work; only live progress is missing.
       }
+      if (disposed) return;
+      await load();
     })();
 
     return () => {
-      cancelled = true;
+      disposed = true;
       unlisten?.();
     };
   });
 
-  async function run(action: () => Promise<unknown>) {
-    error = "";
+  // The icon fill and the thin line ease toward each event instead of
+  // jumping from 5% to 30%.
+  $effect(() => {
+    const target = Math.max(0, Math.min(100, progress));
+    if (reducedMotion()) {
+      shown = target;
+      return;
+    }
+
+    let frame = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const delta = Math.min(64, now - last);
+      last = now;
+      const difference = target - shown;
+      if (Math.abs(difference) < 0.15) {
+        shown = target;
+        return;
+      }
+      shown += difference * (1 - Math.exp(-delta / 85));
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  });
+
+  function resetProgress() {
     progress = 0;
+    shown = 0;
     step = "";
-    phase = "working";
+  }
+
+  async function startInstall() {
+    if (!info || info.dev_build || view === "installing") return;
+    errorMessage = "";
+    resetProgress();
+    optionsOpen = false;
+    view = "installing";
     try {
-      await action();
+      await api.install({
+        start_with_windows: startWithWindows,
+        desktop_shortcut: desktopShortcut,
+      });
       progress = 100;
-      phase = "done";
-    } catch (e) {
-      error = String(e);
-      phase = "error";
+      step = "Done";
+      view = "done";
+    } catch (error) {
+      errorMessage = shortError(error);
+      view = "error";
     }
   }
 
-  function install() {
-    void run(() =>
-      invoke("install", {
-        opts: { start_with_windows: true, desktop_shortcut: true },
-      }),
-    );
+  async function startUninstall() {
+    if (!info || info.mode !== "uninstall" || view === "installing-uninstall") return;
+    errorMessage = "";
+    resetProgress();
+    view = "installing-uninstall";
+    try {
+      await api.uninstall(removeSettings);
+      progress = 100;
+      step = "Done";
+      view = "removed";
+    } catch (error) {
+      errorMessage = shortError(error);
+      view = "error";
+    }
   }
 
-  function uninstall() {
-    void run(() => invoke("uninstall", { remove_settings: removeSettings }));
+  function retry() {
+    errorMessage = "";
+    resetProgress();
+    if (!info) {
+      view = "loading";
+      void load();
+      return;
+    }
+    view = info.mode === "uninstall" ? "confirm-uninstall" : "welcome";
   }
 
-  function launch() {
-    error = "";
-    invoke("launch_app").catch((e) => {
-      error = String(e);
-    });
+  async function launch() {
+    try {
+      await api.launchApp();
+    } catch (error) {
+      errorMessage = shortError(error);
+      view = "error";
+    }
   }
 
   function close() {
-    void invoke("quit");
+    if (isWorking) return;
+    void api.quit();
   }
+
+  const enter = () => ({ y: 8, duration: tokenMs("--cl-dur-slow"), easing: ease });
+  const exit = () => ({ y: -8, duration: tokenMs("--cl-dur-slow"), easing: ease });
 </script>
 
 <main class="window">
   <header class="titlebar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
-      <span class="dot"></span>
-      Castlight Setup
+      <AppIcon size={18} level={1} />
+      <span>Castlight Setup</span>
     </div>
-    <button class="close" onclick={close} aria-label="Close">✕</button>
+    <button
+      class="close"
+      type="button"
+      aria-label="Close"
+      title="Close"
+      disabled={isWorking}
+      onclick={close}
+    >
+      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path
+          d="m5 5 10 10M15 5 5 15"
+          stroke="currentColor"
+          stroke-width="1.75"
+          stroke-linecap="round"
+        />
+      </svg>
+    </button>
   </header>
 
-  <div class="content">
-    {#if phase === "loading"}
-      <p class="muted">Loading…</p>
-    {:else if !info}
-      <p class="error">{error}</p>
-      <div class="actions">
-        <button class="ghost" onclick={close}>Close</button>
-      </div>
-    {:else}
-      <h1>{title}</h1>
-      <p class="version">
-        Version {info.version}
-        {#if info.installed_version}
-          <span class="muted">· installed {info.installed_version}</span>
-        {/if}
-      </p>
-
-      {#if isUninstall}
-        <p class="lede">This removes Castlight, its shortcuts and its startup entry.</p>
-        <label class="check">
-          <input
-            type="checkbox"
-            bind:checked={removeSettings}
-            disabled={phase === "working"}
-          />
-          Also remove my settings
-        </label>
-      {:else}
-        <p class="lede">Castlight controls the lights on your HyperX QuadCast 2.</p>
-        {#if info.dev_build}
-          <p class="warn">
-            Development build — no application payload was embedded, so Install is disabled.
-          </p>
-        {/if}
-      {/if}
-
-      {#if phase === "working" || phase === "done"}
-        <div
-          class="progress"
-          role="progressbar"
-          aria-label="Progress"
-          aria-valuenow={progress}
-          aria-valuemin="0"
-          aria-valuemax="100"
-        >
-          <div class="progress-fill" style:width={`${progress}%`}></div>
+  <div class="stage">
+    {#if view === "loading"}
+      <section class="screen" in:fly={enter()} out:fly={exit()}>
+        <p class="muted">Loading…</p>
+      </section>
+    {:else if view === "welcome"}
+      <section class="screen welcome" in:fly={enter()} out:fly={exit()}>
+        <div class="hero-icon">
+          <AppIcon size={84} level={0} idle />
         </div>
-        <p class="step">{phase === "done" ? "Finished." : step}</p>
-      {/if}
-
-      {#if error}
-        <p class="error">{error}</p>
-      {/if}
-
-      <div class="actions">
-        {#if isUninstall}
-          {#if phase === "done"}
-            <button class="primary" onclick={close}>Close</button>
-          {:else}
-            <button class="primary" onclick={uninstall} disabled={phase === "working"}>
-              {phase === "error" ? "Retry" : "Uninstall"}
-            </button>
-            <button class="ghost" onclick={close} disabled={phase === "working"}>
-              Cancel
-            </button>
-          {/if}
-        {:else}
-          {#if phase === "done"}
-            <button class="primary" onclick={launch}>Launch Castlight</button>
-            <button class="ghost" onclick={close}>Close</button>
-          {:else}
-            <button
-              class="primary"
-              onclick={install}
-              disabled={phase === "working" || info.dev_build}
-            >
-              {phase === "error" ? "Retry" : isUpdate ? "Update" : "Install"}
-            </button>
-            <button class="ghost" onclick={close} disabled={phase === "working"}>
-              Cancel
-            </button>
-          {/if}
+        <h1 class="hero">{title}</h1>
+        <p class="sub">{versionLine}</p>
+        {#if info?.app_running && !info.dev_build}
+          <p class="note">Castlight is running and will be restarted.</p>
         {/if}
-      </div>
+
+        <div class="install-action">
+          <Button disabled={info?.dev_build ?? true} onclick={() => void startInstall()}>
+            {primaryLabel}
+          </Button>
+        </div>
+
+        {#if !info?.dev_build}
+          <button
+            class="link-btn"
+            type="button"
+            aria-expanded={optionsOpen}
+            aria-controls="setup-options"
+            onclick={() => (optionsOpen = !optionsOpen)}
+          >
+            Options
+            <svg width="12" height="12" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path
+                d="m5.5 8 4.5 4.5L14.5 8"
+                stroke="currentColor"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+
+          <div
+            class="options"
+            class:open={optionsOpen}
+            id="setup-options"
+            aria-hidden={!optionsOpen}
+            inert={!optionsOpen}
+          >
+            <div class="options-inner">
+              <div class="opt-row">
+                <span>Start with Windows</span>
+                <Toggle
+                  checked={startWithWindows}
+                  label="Start with Windows"
+                  ontoggle={() => (startWithWindows = !startWithWindows)}
+                />
+              </div>
+              <div class="opt-row">
+                <span>Desktop shortcut</span>
+                <Toggle
+                  checked={desktopShortcut}
+                  label="Desktop shortcut"
+                  ontoggle={() => (desktopShortcut = !desktopShortcut)}
+                />
+              </div>
+            </div>
+          </div>
+        {/if}
+      </section>
+    {:else if isWorking}
+      <section class="screen working" in:fly={enter()} out:fly={exit()}>
+        <div class="hero-icon">
+          <AppIcon
+            size={84}
+            level={view === "installing-uninstall" ? 1 - shown / 100 : shown / 100}
+          />
+        </div>
+        <div class="progress-block">
+          <div
+            class="progress"
+            role="progressbar"
+            aria-label={view === "installing-uninstall" ? "Uninstall progress" : "Install progress"}
+            aria-valuenow={percent}
+            aria-valuemin="0"
+            aria-valuemax="100"
+          >
+            <div class="progress-fill" style:width={`${shown}%`}></div>
+          </div>
+          <div class="progress-labels">
+            <span>{stepText}</span>
+            <span class="percent">{percent}%</span>
+          </div>
+        </div>
+      </section>
+    {:else if view === "done"}
+      <section class="screen done" in:fly={enter()} out:fly={exit()}>
+        <div class="hero-icon">
+          <AppIcon size={88} level={1} bloom />
+        </div>
+        <h1 class="hero">{wasUpdate ? "Castlight is updated" : "Castlight is ready"}</h1>
+        <p class="sub">Version {info?.version}</p>
+        <div class="row">
+          <Button onclick={() => void launch()}>Launch Castlight</Button>
+          <Button variant="secondary" onclick={close}>Close</Button>
+        </div>
+      </section>
+    {:else if view === "removed"}
+      <section class="screen done" in:fly={enter()} out:fly={exit()}>
+        <div class="hero-icon">
+          <AppIcon size={84} level={0} />
+        </div>
+        <h1 class="hero">Castlight has been removed</h1>
+        <div class="row">
+          <Button onclick={close}>Close</Button>
+        </div>
+      </section>
+    {:else if view === "confirm-uninstall"}
+      <section class="screen confirm" in:fly={enter()} out:fly={exit()}>
+        <div class="hero-icon">
+          <AppIcon size={74} level={0} />
+        </div>
+        <h1 class="title">Uninstall Castlight?</h1>
+        <div class="opt-row remove-row">
+          <span>Also remove my settings</span>
+          <Toggle
+            checked={removeSettings}
+            label="Also remove my settings"
+            ontoggle={() => (removeSettings = !removeSettings)}
+          />
+        </div>
+        <div class="row">
+          <Button variant="calm" onclick={() => void startUninstall()}>Uninstall</Button>
+          <Button variant="secondary" onclick={close}>Cancel</Button>
+        </div>
+      </section>
+    {:else if view === "error"}
+      <section class="screen" in:fly={enter()} out:fly={exit()}>
+        <div class="error-card" role="alert">
+          <h1 class="card-title">Something went wrong</h1>
+          <p class="error-text">{errorMessage}</p>
+          <div class="row">
+            <Button onclick={retry}>Try again</Button>
+            <Button variant="secondary" onclick={close}>Close</Button>
+          </div>
+        </div>
+      </section>
     {/if}
   </div>
 </main>
@@ -203,19 +415,19 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    background: var(--cl-bg);
-    border: 1px solid var(--cl-line);
-    border-radius: 12px;
     overflow: hidden;
+    background: var(--cl-bg);
   }
+
+  /* ---------- title bar ---------- */
 
   .titlebar {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
-    height: 44px;
-    padding: 0 10px 0 20px;
-    flex: none;
+    height: 40px;
+    padding: 0 8px 0 16px;
   }
 
   .brand {
@@ -224,154 +436,301 @@
     gap: var(--cl-space-2);
     color: var(--cl-text-muted);
     font-size: var(--cl-text-sm);
-    letter-spacing: 0.02em;
-  }
-
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: var(--cl-radius-pill);
-    background: var(--cl-gradient);
-    box-shadow: var(--cl-glow-sm);
+    letter-spacing: 0.01em;
   }
 
   .close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 28px;
     height: 28px;
+    padding: 0;
     border: 0;
     border-radius: var(--cl-radius-sm);
     background: transparent;
     color: var(--cl-text-muted);
     cursor: pointer;
-    transition: background var(--cl-dur-fast) var(--cl-ease), color var(--cl-dur-fast) var(--cl-ease);
+    transition:
+      background-color var(--cl-dur-fast) var(--cl-ease),
+      color var(--cl-dur-fast) var(--cl-ease),
+      opacity var(--cl-dur-fast) var(--cl-ease);
   }
 
-  .close:hover {
+  .close:hover:not(:disabled) {
     background: var(--cl-raised);
     color: var(--cl-text);
   }
 
-  .content {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    gap: var(--cl-space-3);
-    padding: var(--cl-space-5) var(--cl-space-6) var(--cl-space-5);
+  .close:focus-visible {
+    outline: 2px solid var(--cl-line-strong);
+    outline-offset: 2px;
   }
 
-  h1 {
+  .close:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  /* ---------- screens ---------- */
+
+  .stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0 var(--cl-space-6);
+    text-align: center;
+  }
+
+  .screen.welcome {
+    justify-content: center;
+    padding-bottom: 6px;
+  }
+
+  .hero-icon {
+    display: flex;
+    flex: none;
+    justify-content: center;
+  }
+
+  .hero {
+    font-family: var(--cl-font-display);
+    font-size: var(--cl-text-2xl);
+    font-weight: var(--cl-weight-bold);
+    line-height: 1.1;
+    letter-spacing: -0.01em;
+    color: var(--cl-text);
+    text-wrap: balance;
+  }
+
+  .title {
     font-family: var(--cl-font-display);
     font-size: var(--cl-text-xl);
     font-weight: var(--cl-weight-bold);
-    letter-spacing: -0.01em;
+    line-height: 1.15;
+    color: var(--cl-text);
   }
 
-  .version {
+  .welcome .hero {
+    margin-top: 8px;
+    max-width: 420px;
+  }
+
+  .sub {
+    margin-top: 5px;
     color: var(--cl-text-muted);
     font-size: var(--cl-text-sm);
   }
 
-  .muted {
+  .note {
+    margin-top: 3px;
     color: var(--cl-text-faint);
+    font-size: var(--cl-text-xs);
   }
 
-  .lede {
-    max-width: 40ch;
+  .install-action {
+    margin-top: 14px;
+  }
+
+  .install-action :global(.btn) {
+    min-width: 152px;
+  }
+
+  .link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--cl-space-1);
+    margin-top: 2px;
+    padding: var(--cl-space-1) var(--cl-space-2);
+    border: 0;
+    border-radius: var(--cl-radius-sm);
+    background: none;
+    font-family: var(--cl-font);
+    font-size: var(--cl-text-xs);
     color: var(--cl-text-muted);
+    cursor: pointer;
+    transition:
+      color var(--cl-dur-fast) var(--cl-ease),
+      background-color var(--cl-dur-fast) var(--cl-ease);
   }
 
-  .warn {
-    color: var(--cl-warn);
-    font-size: var(--cl-text-sm);
+  .link-btn:hover {
+    color: var(--cl-text);
+    background: var(--cl-raised);
   }
 
-  .error {
-    color: var(--cl-error);
-    font-size: var(--cl-text-sm);
-    overflow-wrap: anywhere;
+  .link-btn:focus-visible {
+    outline: 2px solid var(--cl-line-strong);
+    outline-offset: 2px;
   }
 
-  .check {
+  .link-btn svg {
+    transition: transform var(--cl-dur-base) var(--cl-ease);
+  }
+
+  .link-btn[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+
+  .options {
+    display: grid;
+    grid-template-rows: 0fr;
+    width: 288px;
+    margin-top: 4px;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--cl-dur-slow) var(--cl-ease),
+      opacity var(--cl-dur-slow) var(--cl-ease);
+  }
+
+  .options.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .options-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .opt-row {
     display: flex;
     align-items: center;
-    gap: var(--cl-space-2);
-    color: var(--cl-text);
+    justify-content: space-between;
+    gap: var(--cl-space-4);
+    padding: 0 var(--cl-space-1);
     font-size: var(--cl-text-sm);
-    cursor: pointer;
+    color: var(--cl-text-muted);
+    text-align: left;
   }
 
-  .check input {
-    width: 15px;
-    height: 15px;
-    accent-color: var(--cl-accent);
+  .options-inner .opt-row {
+    height: 26px;
+  }
+
+  /* ---------- progress ---------- */
+
+  .working .hero-icon {
+    margin-bottom: 24px;
+  }
+
+  .progress-block {
+    width: 240px;
   }
 
   .progress {
-    height: 6px;
-    margin-top: var(--cl-space-3);
+    height: 4px;
+    overflow: hidden;
     border-radius: var(--cl-radius-pill);
     background: var(--cl-line);
-    overflow: hidden;
   }
 
   .progress-fill {
     height: 100%;
     border-radius: inherit;
     background: var(--cl-gradient-h);
-    box-shadow: var(--cl-glow-sm);
-    transition: width var(--cl-dur-base) var(--cl-ease);
   }
 
-  .step {
+  .progress-labels {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--cl-space-2);
+    margin-top: var(--cl-space-2);
+    font-size: var(--cl-text-xs);
+    color: var(--cl-text-muted);
+  }
+
+  .percent {
+    font-family: var(--cl-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--cl-text-faint);
+  }
+
+  /* ---------- done ---------- */
+
+  .done .hero-icon {
+    margin-bottom: 14px;
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--cl-space-2);
+    margin-top: 18px;
+  }
+
+  /* ---------- uninstall ---------- */
+
+  .confirm .hero-icon {
+    margin-bottom: 16px;
+  }
+
+  .remove-row {
+    width: 288px;
+    height: 40px;
+    margin-top: 14px;
+    padding: 0 var(--cl-space-3);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-md);
+    background: var(--cl-surface);
+  }
+
+  /* ---------- error ---------- */
+
+  .error-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: min(386px, 100%);
+    padding: 22px;
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-lg);
+    background: var(--cl-surface);
+    box-shadow: var(--cl-shadow);
+  }
+
+  .card-title {
+    font-family: var(--cl-font-display);
+    font-size: var(--cl-text-lg);
+    font-weight: var(--cl-weight-bold);
+    color: var(--cl-text);
+  }
+
+  .error-text {
+    max-width: 34ch;
+    margin-top: var(--cl-space-2);
+    color: var(--cl-text-muted);
+    font-size: var(--cl-text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .error-card .row {
+    margin-top: var(--cl-space-4);
+  }
+
+  .muted {
     color: var(--cl-text-muted);
     font-size: var(--cl-text-sm);
   }
 
-  .actions {
-    display: flex;
-    gap: var(--cl-space-2);
-    margin-top: auto;
-  }
-
-  button.primary,
-  button.ghost {
-    height: 36px;
-    padding: 0 var(--cl-space-4);
-    border-radius: var(--cl-radius-md);
-    cursor: pointer;
-    transition:
-      background var(--cl-dur-fast) var(--cl-ease),
-      border-color var(--cl-dur-fast) var(--cl-ease),
-      opacity var(--cl-dur-fast) var(--cl-ease);
-  }
-
-  button.primary {
-    border: 0;
-    background: var(--cl-gradient);
-    color: var(--cl-accent-text);
-    font-weight: var(--cl-weight-bold);
-    box-shadow: var(--cl-glow-sm);
-  }
-
-  button.primary:hover:not(:disabled) {
-    box-shadow: var(--cl-glow-md);
-  }
-
-  button.ghost {
-    border: 1px solid var(--cl-line);
-    background: transparent;
-    color: var(--cl-text-muted);
-  }
-
-  button.ghost:hover:not(:disabled) {
-    background: var(--cl-raised);
-    border-color: var(--cl-line-strong);
-    color: var(--cl-text);
-  }
-
-  button:disabled {
-    cursor: default;
-    opacity: 0.45;
-    box-shadow: none;
+  @media (prefers-reduced-motion: reduce) {
+    .link-btn svg,
+    .options {
+      transition: none;
+    }
   }
 </style>
