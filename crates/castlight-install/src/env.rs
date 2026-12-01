@@ -76,6 +76,12 @@ pub trait Processes {
     fn spawn_detached(&mut self, exe: &Path, args: &[&str]) -> Result<()>;
     /// Schedules deletion of `dir` after the current process has exited.
     fn schedule_dir_delete(&mut self, dir: &Path) -> Result<()>;
+    /// Returns whether a process with the given executable file name is
+    /// running (case-insensitive). Defaults to `false`, which keeps simple
+    /// test backends working; [`crate::RealEnv`] answers from the process list.
+    fn is_running(&mut self, _exe_name: &str) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// The real environment: the current user's profile and `HKEY_CURRENT_USER`.

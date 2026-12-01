@@ -1,0 +1,273 @@
+// Prevents an additional console window on Windows in release, DO NOT REMOVE!!
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod args;
+mod commands;
+mod test_env;
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use castlight_install::{
+    desktop_shortcut_exists_with, install_with, installed_app_path_with, installed_setup_path_with,
+    relaunch_from_temp_for_uninstall, start_with_windows_enabled_with, uninstall_with, Env,
+    InstallOptions, Processes, RealEnv, Registry, Shortcuts, APP_EXE_NAME,
+};
+
+use args::{LaunchMode, ParsedArgs};
+
+/// The application executable embedded by `build.rs`. Empty in development
+/// builds, which makes the UI report a development build and disable Install.
+pub(crate) const PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.exe"));
+/// Version of the setup executable (and of the app it installs).
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Real user environment, or the sandbox selected by
+/// `CASTLIGHT_SETUP_TEST_ROOT`.
+pub enum SetupEnv {
+    Real(RealEnv),
+    Test(test_env::TestEnv),
+}
+
+impl Env for SetupEnv {
+    fn local_app_data(&self) -> &Path {
+        match self {
+            SetupEnv::Real(env) => env.local_app_data(),
+            SetupEnv::Test(env) => env.local_app_data(),
+        }
+    }
+
+    fn app_data(&self) -> &Path {
+        match self {
+            SetupEnv::Real(env) => env.app_data(),
+            SetupEnv::Test(env) => env.app_data(),
+        }
+    }
+
+    fn desktop(&self) -> &Path {
+        match self {
+            SetupEnv::Real(env) => env.desktop(),
+            SetupEnv::Test(env) => env.desktop(),
+        }
+    }
+
+    fn temp_dir(&self) -> &Path {
+        match self {
+            SetupEnv::Real(env) => env.temp_dir(),
+            SetupEnv::Test(env) => env.temp_dir(),
+        }
+    }
+
+    fn current_exe(&self) -> castlight_install::Result<PathBuf> {
+        match self {
+            SetupEnv::Real(env) => env.current_exe(),
+            SetupEnv::Test(env) => env.current_exe(),
+        }
+    }
+
+    fn registry(&mut self) -> &mut dyn Registry {
+        match self {
+            SetupEnv::Real(env) => env.registry(),
+            SetupEnv::Test(env) => env.registry(),
+        }
+    }
+
+    fn shortcuts(&mut self) -> &mut dyn Shortcuts {
+        match self {
+            SetupEnv::Real(env) => env.shortcuts(),
+            SetupEnv::Test(env) => env.shortcuts(),
+        }
+    }
+
+    fn processes(&mut self) -> &mut dyn Processes {
+        match self {
+            SetupEnv::Real(env) => env.processes(),
+            SetupEnv::Test(env) => env.processes(),
+        }
+    }
+}
+
+fn main() {
+    let parsed = args::parse(std::env::args_os().skip(1));
+    let test_root = std::env::var_os("CASTLIGHT_SETUP_TEST_ROOT").map(PathBuf::from);
+
+    let mut env = match build_env(test_root.as_deref()) {
+        Ok(env) => env,
+        Err(error) => {
+            log(&format!("could not prepare the environment: {error}"));
+            if !parsed.quiet {
+                show_error(&format!(
+                    "Castlight Setup could not prepare the environment.\n\n{error}"
+                ));
+            }
+            std::process::exit(1);
+        }
+    };
+
+    // The copy installed under Programs is the uninstaller. Running from
+    // there cannot delete itself, so hand the job to a temporary copy (the
+    // engine's `--cleanup-dir` relaunch). Test runs stay in-process.
+    if parsed.mode == LaunchMode::Uninstall && test_root.is_none() {
+        if let Ok(current) = env.current_exe() {
+            if same_existing_file(&current, &installed_setup_path_with(&env)) {
+                log(
+                    "running from the install folder; relaunching the uninstaller from a temp copy",
+                );
+                if let Err(error) = relaunch_from_temp_for_uninstall() {
+                    log(&format!(
+                        "could not relaunch from a temp copy, continuing in place: {error}"
+                    ));
+                }
+            }
+        }
+    }
+
+    if parsed.quiet {
+        let code = run_quiet(&mut env, &parsed);
+        log(&format!("quiet mode finished with exit code {code}"));
+        std::process::exit(code);
+    }
+
+    check_webview2();
+    if let Err(error) = commands::run_ui(env, parsed.mode, parsed.cleanup_dir) {
+        log(&format!("could not start the setup window: {error}"));
+        show_error(&format!(
+            "Castlight Setup could not start its window.\n\n{error}"
+        ));
+        std::process::exit(1);
+    }
+}
+
+fn build_env(test_root: Option<&Path>) -> Result<SetupEnv, String> {
+    match test_root {
+        Some(root) => {
+            let env = test_env::TestEnv::new(root.to_path_buf()).map_err(|e| e.to_string())?;
+            log(&format!("using test environment at {}", root.display()));
+            Ok(SetupEnv::Test(env))
+        }
+        None => {
+            log("using the real user environment");
+            RealEnv::new()
+                .map(SetupEnv::Real)
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
+fn run_quiet(env: &mut dyn Env, parsed: &ParsedArgs) -> i32 {
+    log(&format!("quiet mode: {:?}", parsed.mode));
+    let result = match parsed.mode {
+        LaunchMode::Uninstall => uninstall_with(env, false, parsed.cleanup_dir.as_deref(), |_| {})
+            .map_err(|e| e.to_string()),
+        LaunchMode::Update => update_quiet(env),
+        LaunchMode::Install => install_quiet(env),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            log(&format!("failed: {error}"));
+            1
+        }
+    }
+}
+
+fn install_quiet(env: &mut dyn Env) -> Result<(), String> {
+    if PAYLOAD.is_empty() {
+        return Err("this build has no application payload".to_owned());
+    }
+    install_with(env, PAYLOAD, VERSION, &InstallOptions::default(), |_| {})
+        .map_err(|e| e.to_string())?;
+    log("installed with default options");
+    Ok(())
+}
+
+fn update_quiet(env: &mut dyn Env) -> Result<(), String> {
+    if PAYLOAD.is_empty() {
+        return Err("this build has no application payload".to_owned());
+    }
+
+    let options = InstallOptions {
+        start_with_windows: start_with_windows_enabled_with(env),
+        desktop_shortcut: desktop_shortcut_exists_with(env),
+    };
+    let was_running = env.processes().is_running(APP_EXE_NAME).unwrap_or(false);
+    log(&format!(
+        "update options: start_with_windows={}, desktop_shortcut={}, app_running={was_running}",
+        options.start_with_windows, options.desktop_shortcut
+    ));
+
+    install_with(env, PAYLOAD, VERSION, &options, |_| {}).map_err(|e| e.to_string())?;
+
+    if was_running {
+        let app = installed_app_path_with(env);
+        log(&format!("restarting {} --minimized", app.display()));
+        env.processes()
+            .spawn_detached(&app, &["--minimized"])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn same_existing_file(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Logs to stderr and, for sandboxed runs, to `setup.log` in the test root.
+pub(crate) fn log(message: &str) {
+    eprintln!("castlight-setup: {message}");
+    if let Some(root) = std::env::var_os("CASTLIGHT_SETUP_TEST_ROOT") {
+        let root = PathBuf::from(root);
+        let _ = std::fs::create_dir_all(&root);
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("setup.log"))
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    }
+}
+
+fn check_webview2() {
+    if tauri::webview_version().is_ok() {
+        return;
+    }
+    show_error(
+        "Castlight needs the Microsoft Edge WebView2 Runtime.\n\
+         \n\
+         It is built into Windows 11.\n\
+         \n\
+         Get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+    );
+    std::process::exit(1);
+}
+
+#[cfg(windows)]
+fn show_error(message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let text = wide(message);
+    let caption = wide("Castlight Setup");
+    // SAFETY: both strings are null-terminated and live for the call.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_error(message: &str) {
+    eprintln!("castlight-setup: {message}");
+}

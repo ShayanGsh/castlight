@@ -5,6 +5,7 @@ members = [
     "crates/castlight-cli",
     "crates/castlight-install",
     "app/src-tauri",
+    "installer/src-tauri",
 ]
 
 [workspace.package]
@@ -16,6 +17,7 @@ rust-version = "1.80"
 
 [workspace.dependencies]
 castlight-core = { path = "crates/castlight-core" }
+castlight-install = { path = "crates/castlight-install" }
 
 [profile.release]
 opt-level = "s"

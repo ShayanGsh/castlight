@@ -252,6 +252,10 @@ mod imp {
             Ok(())
         }
 
+        fn is_running(&mut self, exe_name: &str) -> Result<bool> {
+            Ok(!find_process_ids(exe_name)?.is_empty())
+        }
+
         fn schedule_dir_delete(&mut self, dir: &Path) -> Result<()> {
             let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"));
             let script = format!(

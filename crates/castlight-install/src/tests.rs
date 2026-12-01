@@ -15,7 +15,9 @@ use crate::engine::{
 };
 use crate::env::{Env, Processes, Registry, Shortcuts};
 use crate::{
-    autostart_command, install_with, installed_version_with, uninstall_with, InstallOptions, Step,
+    autostart_command, desktop_shortcut_exists_with, install_with, installed_app_path_with,
+    installed_setup_path_with, installed_version_with, start_with_windows_enabled_with,
+    uninstall_with, InstallOptions, Step,
 };
 
 // ---------------------------------------------------------------------------
@@ -593,6 +595,38 @@ fn uninstall_schedules_cleanup_of_the_temp_directory() {
     uninstall_with(&mut env, false, Some(&cleanup), |_| {}).unwrap();
 
     assert_eq!(env.processes.dir_deletes, vec![cleanup]);
+}
+
+// ---------------------------------------------------------------------------
+// Update helpers and process detection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn update_helpers_reflect_the_installed_options() {
+    let (_root, mut env) = test_env();
+
+    assert!(!start_with_windows_enabled_with(&mut env));
+    assert!(!desktop_shortcut_exists_with(&env));
+
+    install_with(&mut env, b"x", "1", &options(true, true), |_| {}).unwrap();
+
+    assert!(start_with_windows_enabled_with(&mut env));
+    assert!(desktop_shortcut_exists_with(&env));
+    assert_eq!(installed_app_path_with(&env), app_exe(&env));
+    assert_eq!(installed_setup_path_with(&env), setup_exe(&env));
+}
+
+#[cfg(windows)]
+#[test]
+fn platform_processes_detects_the_current_executable() {
+    let mut processes = crate::platform::PlatformProcesses;
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().to_string_lossy();
+
+    assert!(processes.is_running(&name).unwrap());
+    assert!(!processes
+        .is_running("castlight-definitely-not-running-xyz.exe")
+        .unwrap());
 }
 
 // ---------------------------------------------------------------------------

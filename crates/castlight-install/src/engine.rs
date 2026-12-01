@@ -10,7 +10,8 @@ use std::time::Duration;
 use crate::env::Env;
 use crate::{RealEnv, Result};
 
-const APP_EXE: &str = "castlight-app.exe";
+/// File name of the installed application executable.
+pub const APP_EXE_NAME: &str = "castlight-app.exe";
 const SETUP_EXE: &str = "castlight-setup.exe";
 const MINIMIZED_ARG: &str = "--minimized";
 
@@ -120,9 +121,9 @@ pub fn install_with(
     progress(Step::ClosingApp);
     if let Err(e) = env
         .processes()
-        .terminate_by_name(APP_EXE, Duration::from_secs(5))
+        .terminate_by_name(APP_EXE_NAME, Duration::from_secs(5))
     {
-        eprintln!("castlight-install: could not close {APP_EXE}: {e}");
+        eprintln!("castlight-install: could not close {APP_EXE_NAME}: {e}");
     }
 
     progress(Step::RemovingOldInstall);
@@ -231,9 +232,9 @@ pub fn uninstall_with(
     progress(Step::ClosingApp);
     if let Err(e) = env
         .processes()
-        .terminate_by_name(APP_EXE, Duration::from_secs(5))
+        .terminate_by_name(APP_EXE_NAME, Duration::from_secs(5))
     {
-        eprintln!("castlight-install: could not close {APP_EXE}: {e}");
+        eprintln!("castlight-install: could not close {APP_EXE_NAME}: {e}");
     }
 
     progress(Step::UpdatingShortcuts);
@@ -297,6 +298,33 @@ pub fn installed_version_with(env: &mut dyn Env) -> Option<String> {
         .get_string(UNINSTALL_KEY, "DisplayVersion")
         .ok()
         .flatten()
+}
+
+/// Path of the installed application executable under the supplied environment.
+pub fn installed_app_path_with(env: &dyn Env) -> PathBuf {
+    app_exe(env)
+}
+
+/// Path of the installed setup copy that doubles as the uninstaller.
+pub fn installed_setup_path_with(env: &dyn Env) -> PathBuf {
+    setup_exe(env)
+}
+
+/// Returns whether the autostart `Run` value is present.
+///
+/// This mirrors the state the app's tray toggle shows, so an update can keep
+/// the user's choice.
+pub fn start_with_windows_enabled_with(env: &mut dyn Env) -> bool {
+    env.registry()
+        .get_string(RUN_KEY, RUN_VALUE)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Returns whether the desktop shortcut exists.
+pub fn desktop_shortcut_exists_with(env: &dyn Env) -> bool {
+    desktop_link(env).is_file()
 }
 
 /// Copies the running setup executable to a temporary directory and launches
@@ -373,7 +401,7 @@ fn install_dir(env: &dyn Env) -> PathBuf {
 }
 
 fn app_exe(env: &dyn Env) -> PathBuf {
-    install_dir(env).join(APP_EXE)
+    install_dir(env).join(APP_EXE_NAME)
 }
 
 fn setup_exe(env: &dyn Env) -> PathBuf {
