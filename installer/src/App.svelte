@@ -31,32 +31,49 @@
   let removeSettings = $state(false);
 
   const isWorking = $derived(view === "installing" || view === "installing-uninstall");
-  const wasUpdate = $derived(
-    info !== null && info.installed_version !== null && info.installed_version !== info.version,
-  );
+  const kind = $derived(info?.install_kind ?? "fresh");
+  const isDowngrade = $derived(info !== null && kind === "downgrade");
+  const wasUpdate = $derived(kind === "update");
 
   const title = $derived.by(() => {
     if (!info) return "";
     if (info.dev_build) return "Developer build: nothing to install";
-    if (!info.installed_version) return "Install Castlight";
-    if (info.installed_version === info.version) return "Reinstall Castlight";
-    return "Update Castlight";
+    switch (info.install_kind) {
+      case "fresh":
+        return "Install Castlight";
+      case "reinstall":
+        return "Reinstall Castlight";
+      case "downgrade":
+        return "A newer version is installed";
+      default:
+        return "Update Castlight";
+    }
   });
 
   const primaryLabel = $derived.by(() => {
-    if (!info || !info.installed_version) return "Install";
-    if (info.installed_version === info.version) return "Reinstall";
-    return "Update";
+    switch (kind) {
+      case "fresh":
+        return "Install";
+      case "reinstall":
+        return "Reinstall";
+      default:
+        return "Update";
+    }
   });
 
   const versionLine = $derived.by(() => {
     if (!info) return "";
     if (info.dev_build) return "This setup was built without an application payload.";
-    if (!info.installed_version) return `Version ${info.version}`;
-    if (info.installed_version === info.version) {
-      return `Version ${info.version} is already installed`;
+    switch (info.install_kind) {
+      case "fresh":
+        return `Version ${info.version}`;
+      case "reinstall":
+        return `Version ${info.version} is already installed`;
+      case "downgrade":
+        return `Castlight ${info.installed_version} is installed. This setup has ${info.version}.`;
+      default:
+        return `${info.installed_version} → ${info.version}`;
     }
-    return `${info.installed_version} → ${info.version}`;
   });
 
   const stepText = $derived(step ? friendlyStep(step) : "Preparing files");
@@ -271,17 +288,29 @@
         </div>
         <h1 class="hero">{title}</h1>
         <p class="sub">{versionLine}</p>
+        {#if isDowngrade}
+          <p class="note">Installing an older version can lose newer settings.</p>
+        {/if}
         {#if info?.app_running && !info.dev_build}
           <p class="note">Castlight is running and will be restarted.</p>
         {/if}
 
-        <div class="install-action">
-          <Button disabled={info?.dev_build ?? true} onclick={() => void startInstall()}>
-            {primaryLabel}
-          </Button>
-        </div>
+        {#if isDowngrade}
+          <div class="row downgrade-actions">
+            <Button onclick={close}>Keep my version</Button>
+            <Button variant="secondary" onclick={() => void startInstall()}>
+              Install {info?.version} anyway
+            </Button>
+          </div>
+        {:else}
+          <div class="install-action">
+            <Button disabled={info?.dev_build ?? true} onclick={() => void startInstall()}>
+              {primaryLabel}
+            </Button>
+          </div>
+        {/if}
 
-        {#if !info?.dev_build}
+        {#if !info?.dev_build && !isDowngrade}
           <button
             class="link-btn"
             type="button"
@@ -670,6 +699,12 @@
     justify-content: center;
     gap: var(--cl-space-2);
     margin-top: 18px;
+  }
+
+  /* The downgrade screen puts "keep" first and the actual install second. */
+  .downgrade-actions {
+    max-width: 420px;
+    margin-top: 14px;
   }
 
   /* ---------- uninstall ---------- */

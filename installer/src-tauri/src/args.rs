@@ -7,6 +7,9 @@
 //! | `--uninstall --quiet` | headless uninstall |
 //! | `--update --quiet` | headless update that keeps the current options |
 //! | `--cleanup-dir <dir>` | internal: directory the temp uninstaller must delete |
+//!
+//! A quiet update never downgrades: when the installed version is newer it
+//! exits with code 2 and changes nothing, which the auto-updater relies on.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

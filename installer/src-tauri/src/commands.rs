@@ -10,7 +10,10 @@ use castlight_install::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{log, webview2_loader_payload, LaunchMode, SetupEnv, PAYLOAD, VERSION};
+use crate::{
+    log, version, version::InstallKind, webview2_loader_payload, LaunchMode, SetupEnv, PAYLOAD,
+    VERSION,
+};
 
 /// Everything the window needs to know at startup.
 #[derive(Debug, Clone, Serialize)]
@@ -21,6 +24,9 @@ pub struct Info {
     pub version: &'static str,
     /// Version of the currently installed app, if any.
     pub installed_version: Option<String>,
+    /// `fresh`, `update`, `reinstall` or `downgrade`: how the installed
+    /// version compares with this setup's.
+    pub install_kind: InstallKind,
     /// Size of the embedded application payload in bytes.
     pub payload_size: usize,
     /// True when the payload is empty (a development build).
@@ -79,10 +85,12 @@ impl SetupState {
 pub fn get_info(state: State<'_, SetupState>) -> Info {
     let mut guard = state.env();
     let env: &mut dyn Env = &mut **guard;
+    let installed_version = installed_version_with(env);
     Info {
         mode: state.mode.as_str(),
         version: VERSION,
-        installed_version: installed_version_with(env),
+        install_kind: version::install_kind(installed_version.as_deref(), VERSION),
+        installed_version,
         payload_size: PAYLOAD.len(),
         dev_build: PAYLOAD.is_empty(),
         app_running: env.processes().is_running(APP_EXE_NAME).unwrap_or(false),

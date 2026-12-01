@@ -486,6 +486,7 @@ name = "castlight-setup"
 version = "0.1.0"
 dependencies = [
  "castlight-install",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

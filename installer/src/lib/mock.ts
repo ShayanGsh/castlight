@@ -12,6 +12,7 @@ type Scenario =
   | "fresh"
   | "update"
   | "reinstall"
+  | "downgrade"
   | "running"
   | "install"
   | "done"
@@ -23,6 +24,7 @@ type Scenario =
 
 const VERSION = "1.4.0";
 const INSTALLED = "1.3.2";
+const INSTALLED_NEWER = "1.5.0";
 
 const scenario: Scenario = (() => {
   const value = window.location.hash.replace(/^#/, "").toLowerCase();
@@ -30,6 +32,7 @@ const scenario: Scenario = (() => {
     "fresh",
     "update",
     "reinstall",
+    "downgrade",
     "running",
     "install",
     "done",
@@ -105,21 +108,44 @@ export async function get_info(): Promise<Info> {
     mode: "install",
     version: VERSION,
     installed_version: null,
+    install_kind: "fresh",
     payload_size: 4_512_384,
     dev_build: false,
     app_running: false,
   };
   switch (scenario) {
     case "update":
-      return { ...base, mode: "update", installed_version: INSTALLED };
+      return {
+        ...base,
+        mode: "update",
+        installed_version: INSTALLED,
+        install_kind: "update",
+      };
     case "reinstall":
-      return { ...base, mode: "update", installed_version: VERSION };
+      return {
+        ...base,
+        mode: "update",
+        installed_version: VERSION,
+        install_kind: "reinstall",
+      };
+    case "downgrade":
+      return {
+        ...base,
+        mode: "update",
+        installed_version: INSTALLED_NEWER,
+        install_kind: "downgrade",
+      };
     case "running":
       return { ...base, app_running: true };
     case "uninstall":
     case "uninstalling":
     case "uninstalled":
-      return { ...base, mode: "uninstall", installed_version: VERSION };
+      return {
+        ...base,
+        mode: "uninstall",
+        installed_version: VERSION,
+        install_kind: "reinstall",
+      };
     case "dev":
       return { ...base, version: "0.0.0", payload_size: 0, dev_build: true };
     default:

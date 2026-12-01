@@ -4,6 +4,7 @@
 mod args;
 mod commands;
 mod test_env;
+mod version;
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -11,11 +12,12 @@ use std::path::{Path, PathBuf};
 
 use castlight_install::{
     desktop_shortcut_exists_with, install_with, installed_app_path_with, installed_setup_path_with,
-    relaunch_from_temp_for_uninstall, start_with_windows_enabled_with, uninstall_with, Env,
-    InstallOptions, Processes, RealEnv, Registry, Shortcuts, APP_EXE_NAME,
+    installed_version_with, relaunch_from_temp_for_uninstall, start_with_windows_enabled_with,
+    uninstall_with, Env, InstallOptions, Processes, RealEnv, Registry, Shortcuts, APP_EXE_NAME,
 };
 
 use args::{LaunchMode, ParsedArgs};
+use version::{install_kind, InstallKind};
 
 /// The application executable embedded by `build.rs`. Empty in development
 /// builds, which makes the UI report a development build and disable Install.
@@ -168,17 +170,30 @@ fn run_quiet(env: &mut dyn Env, parsed: &ParsedArgs) -> i32 {
     log(&format!("quiet mode: {:?}", parsed.mode));
     let result = match parsed.mode {
         LaunchMode::Uninstall => uninstall_with(env, false, parsed.cleanup_dir.as_deref(), |_| {})
-            .map_err(|e| e.to_string()),
+            .map_err(|e| QuietFailure::Failed(e.to_string())),
         LaunchMode::Update => update_quiet(env),
-        LaunchMode::Install => install_quiet(env),
+        LaunchMode::Install => install_quiet(env).map_err(QuietFailure::Failed),
     };
     match result {
         Ok(()) => 0,
-        Err(error) => {
+        Err(QuietFailure::Failed(error)) => {
             log(&format!("failed: {error}"));
             1
         }
+        Err(QuietFailure::Refused(reason)) => {
+            log(&format!("refused: {reason}"));
+            2
+        }
     }
+}
+
+/// Why a headless run did not do its job.
+enum QuietFailure {
+    /// The run was attempted and broke (exit code 1).
+    Failed(String),
+    /// The run was deliberately not started because it would go backwards
+    /// (exit code 2). Nothing on the machine was touched.
+    Refused(String),
 }
 
 fn install_quiet(env: &mut dyn Env) -> Result<(), String> {
@@ -198,10 +213,29 @@ fn install_quiet(env: &mut dyn Env) -> Result<(), String> {
     Ok(())
 }
 
-fn update_quiet(env: &mut dyn Env) -> Result<(), String> {
+fn update_quiet(env: &mut dyn Env) -> Result<(), QuietFailure> {
     if PAYLOAD.is_empty() {
-        return Err("this build has no application payload".to_owned());
+        return Err(QuietFailure::Failed(
+            "this build has no application payload".to_owned(),
+        ));
     }
+
+    // The auto-updater runs this in the background, so it must never replace a
+    // newer install with this older setup: report and stop before touching
+    // anything.
+    let installed = installed_version_with(env);
+    let kind = install_kind(installed.as_deref(), VERSION);
+    if kind == InstallKind::Downgrade {
+        return Err(QuietFailure::Refused(format!(
+            "Castlight {} is installed, which is newer than this setup ({VERSION}); \
+             refusing to downgrade",
+            installed.as_deref().unwrap_or("(unknown)")
+        )));
+    }
+    log(&format!(
+        "installed version {} -> {VERSION} ({kind:?})",
+        installed.as_deref().unwrap_or("none")
+    ));
 
     let options = InstallOptions {
         start_with_windows: start_with_windows_enabled_with(env),
@@ -221,14 +255,14 @@ fn update_quiet(env: &mut dyn Env) -> Result<(), String> {
         &options,
         |_| {},
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| QuietFailure::Failed(e.to_string()))?;
 
     if was_running {
         let app = installed_app_path_with(env);
         log(&format!("restarting {} --minimized", app.display()));
         env.processes()
             .spawn_detached(&app, &["--minimized"])
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| QuietFailure::Failed(e.to_string()))?;
     }
     Ok(())
 }

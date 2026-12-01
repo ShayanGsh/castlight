@@ -7,10 +7,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+/** How the installed version compares with the one this setup carries. */
+export type InstallKind = "fresh" | "update" | "reinstall" | "downgrade";
+
 export interface Info {
   mode: "install" | "update" | "uninstall";
   version: string;
   installed_version: string | null;
+  install_kind: InstallKind;
   payload_size: number;
   dev_build: boolean;
   app_running: boolean;
