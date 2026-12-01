@@ -6,12 +6,15 @@ mod imp {
     use std::ffi::OsString;
     use std::io;
     use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
@@ -238,6 +241,37 @@ mod imp {
                     "{} exited with {status}",
                     exe.display()
                 )))
+            }
+        }
+
+        fn run_with_timeout(
+            &mut self,
+            exe: &Path,
+            args: &[&str],
+            timeout: Duration,
+        ) -> Result<bool> {
+            let mut child = Command::new(exe)
+                .args(args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()?;
+            let millis = timeout.as_millis().min(u32::MAX as u128) as u32;
+            // SAFETY: the child owns the handle, which stays valid until the
+            // wait below returns and the child is dropped.
+            let wait = unsafe { WaitForSingleObject(child.as_raw_handle(), millis) };
+            match wait {
+                WAIT_OBJECT_0 => {
+                    let status = child.wait()?;
+                    if status.success() {
+                        Ok(true)
+                    } else {
+                        Err(Error::Process(format!(
+                            "{} exited with {status}",
+                            exe.display()
+                        )))
+                    }
+                }
+                WAIT_TIMEOUT => Ok(false),
+                _ => Err(io::Error::last_os_error().into()),
             }
         }
 

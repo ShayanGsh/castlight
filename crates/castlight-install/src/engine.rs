@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::env::Env;
-use crate::{RealEnv, Result};
+use crate::{Error, RealEnv, Result};
 
 /// File name of the installed application executable.
 pub const APP_EXE_NAME: &str = "castlight-app.exe";
@@ -17,6 +17,8 @@ pub const APP_EXE_NAME: &str = "castlight-app.exe";
 pub const WEBVIEW2_LOADER_NAME: &str = "WebView2Loader.dll";
 const SETUP_EXE: &str = "castlight-setup.exe";
 const MINIMIZED_ARG: &str = "--minimized";
+/// How long the old NSIS uninstaller may take before the install continues.
+const OLD_UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Argument that puts the setup app in uninstall mode.
 pub const UNINSTALL_ARG: &str = "--uninstall";
@@ -121,12 +123,14 @@ pub fn install(
 ///
 /// The sequence is:
 /// 1. close any running `castlight-app.exe`;
-/// 2. run the old NSIS uninstaller silently, if present;
+/// 2. run the old NSIS uninstaller in place, if present, and remove its
+///    leftovers;
 /// 3. write the application payload (and optional loader) atomically;
 /// 4. copy the running setup executable into the install directory;
 /// 5. create/update shortcuts;
 /// 6. write the uninstall registry entry;
-/// 7. write or remove the autostart value.
+/// 7. write or remove the autostart value;
+/// 8. read the registry entries back.
 pub fn install_with(
     env: &mut dyn Env,
     payload_exe: &[u8],
@@ -144,15 +148,7 @@ pub fn install_with(
     }
 
     progress(Step::RemovingOldInstall);
-    let old_uninstaller = old_nsis_uninstaller(env);
-    if old_uninstaller.is_file() {
-        if let Err(e) = env.processes().run(&old_uninstaller, &["/S"]) {
-            eprintln!(
-                "castlight-install: old uninstaller {} failed, continuing: {e}",
-                old_uninstaller.display()
-            );
-        }
-    }
+    remove_old_nsis_install(env);
 
     progress(Step::WritingApp);
     let dir = install_dir(env);
@@ -220,6 +216,11 @@ pub fn install_with(
         env.registry().delete_value(RUN_KEY, RUN_VALUE)?;
     }
 
+    // A hidden copy of the old NSIS uninstaller could still be running and
+    // delete what was just written. Read the entries back so a silent removal
+    // fails the install instead of leaving an unregistered app.
+    verify_registry(env, version, opts.start_with_windows)?;
+
     progress(Step::Done);
     Ok(InstallInfo {
         version: version.to_owned(),
@@ -227,6 +228,93 @@ pub fn install_with(
         app_exe: app,
         setup_exe: setup,
     })
+}
+
+/// Runs the uninstaller of the old NSIS install in place so the call blocks
+/// until it is finished, then removes what `_?=` leaves behind.
+///
+/// Run normally, an NSIS uninstaller copies itself to `%TEMP%`, starts the copy
+/// and exits at once. That hidden copy would keep running and delete the
+/// registry entries written by this install, so `_?=` is passed to keep the
+/// uninstaller in its own directory and make the launcher wait for it.
+fn remove_old_nsis_install(env: &mut dyn Env) {
+    let uninstaller = old_nsis_uninstaller(env);
+    if !uninstaller.is_file() {
+        return;
+    }
+    let Some(dir) = uninstaller.parent().map(Path::to_path_buf) else {
+        return;
+    };
+
+    let arguments = old_uninstaller_arguments(&dir);
+    let args: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match env
+        .processes()
+        .run_with_timeout(&uninstaller, &args, OLD_UNINSTALL_TIMEOUT)
+    {
+        Ok(true) => {}
+        Ok(false) => eprintln!(
+            "castlight-install: old uninstaller {} did not exit within {}s, continuing",
+            uninstaller.display(),
+            OLD_UNINSTALL_TIMEOUT.as_secs()
+        ),
+        Err(e) => eprintln!(
+            "castlight-install: old uninstaller {} failed, continuing: {e}",
+            uninstaller.display()
+        ),
+    }
+
+    // `_?=` leaves the uninstaller and its folder behind. Remove them so
+    // nothing from the old install can run later and undo this install.
+    match fs::remove_file(&uninstaller) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!(
+            "castlight-install: could not remove {}: {e}",
+            uninstaller.display()
+        ),
+    }
+    match fs::remove_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("castlight-install: could not remove {}: {e}", dir.display()),
+    }
+}
+
+/// Arguments for running the old NSIS uninstaller in place.
+///
+/// NSIS requires `_?=<dir>` to be the last argument; the directory is passed
+/// without quotes even when it contains spaces, because it is one argument.
+pub(crate) fn old_uninstaller_arguments(dir: &Path) -> Vec<String> {
+    vec!["/S".to_owned(), format!("_?={}", dir.display())]
+}
+
+/// Reads back the registry entries written by a successful install.
+///
+/// Returns an error when the uninstall entry or the autostart value is
+/// missing, which happens when something else removed it after it was written.
+fn verify_registry(env: &mut dyn Env, version: &str, start_with_windows: bool) -> Result<()> {
+    let registry = env.registry();
+    if registry.get_string(UNINSTALL_KEY, "DisplayName")?.is_none() {
+        return Err(Error::Verification(format!(
+            "uninstall entry {UNINSTALL_KEY} was removed after it was written"
+        )));
+    }
+    if registry
+        .get_string(UNINSTALL_KEY, "DisplayVersion")?
+        .as_deref()
+        != Some(version)
+    {
+        return Err(Error::Verification(format!(
+            "uninstall entry {UNINSTALL_KEY} does not have version {version} after install"
+        )));
+    }
+    if start_with_windows && registry.get_string(RUN_KEY, RUN_VALUE)?.is_none() {
+        return Err(Error::Verification(format!(
+            "autostart value {RUN_KEY}\\{RUN_VALUE} was removed after it was written"
+        )));
+    }
+    Ok(())
 }
 
 /// Uninstalls Castlight for the current user.

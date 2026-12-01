@@ -72,6 +72,16 @@ pub trait Processes {
     ///
     /// Returns an error when the process exits with a non-zero status.
     fn run(&mut self, exe: &Path, args: &[&str]) -> Result<()>;
+    /// Runs `exe` with `args` and waits up to `timeout` for it to finish.
+    ///
+    /// Returns `Ok(true)` when the process exited within `timeout` (with a
+    /// zero status) and `Ok(false)` when it was still running at the deadline,
+    /// in which case it is left running. The default implementation delegates
+    /// to [`Processes::run`] and reports that the process exited.
+    fn run_with_timeout(&mut self, exe: &Path, args: &[&str], _timeout: Duration) -> Result<bool> {
+        self.run(exe, args)?;
+        Ok(true)
+    }
     /// Starts `exe` with `args` without waiting and without showing a window.
     fn spawn_detached(&mut self, exe: &Path, args: &[&str]) -> Result<()>;
     /// Schedules deletion of `dir` after the current process has exited.

@@ -50,6 +50,9 @@ pub enum Error {
     /// Running a helper process failed.
     #[error("process error: {0}")]
     Process(String),
+    /// A registry entry written by the install could not be read back.
+    #[error("verification failed: {0}")]
+    Verification(String),
     /// The operation is not supported on this platform.
     #[error("unsupported on this platform")]
     Unsupported,

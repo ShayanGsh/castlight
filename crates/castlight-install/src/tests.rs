@@ -2,7 +2,7 @@
 //!
 //! Nothing here touches the real registry or the real profile folders.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::engine::{
-    parse_cleanup_dir, stage_uninstall_relaunch, RUN_KEY, RUN_VALUE, STARTUP_APPROVED_ENABLED,
-    STARTUP_APPROVED_KEY, UNINSTALL_KEY,
+    old_uninstaller_arguments, parse_cleanup_dir, stage_uninstall_relaunch, RUN_KEY, RUN_VALUE,
+    STARTUP_APPROVED_ENABLED, STARTUP_APPROVED_KEY, UNINSTALL_KEY,
 };
 use crate::env::{Env, Processes, Registry, Shortcuts};
 use crate::{
@@ -113,9 +113,16 @@ enum RegValue {
 #[derive(Default)]
 struct MemoryRegistry {
     keys: BTreeMap<String, BTreeMap<String, RegValue>>,
+    /// Keys whose writes are silently dropped, to simulate an entry that is
+    /// removed after it was written.
+    ignored_keys: BTreeSet<String>,
 }
 
 impl MemoryRegistry {
+    fn ignore_writes(&mut self, key: &str) {
+        self.ignored_keys.insert(key.to_owned());
+    }
+
     fn create_key(&mut self, key: &str) {
         self.keys.entry(key.to_owned()).or_default();
     }
@@ -146,6 +153,9 @@ impl MemoryRegistry {
     }
 
     fn put(&mut self, key: &str, name: &str, value: RegValue) {
+        if self.ignored_keys.contains(key) {
+            return;
+        }
         self.keys
             .entry(key.to_owned())
             .or_default()
@@ -237,6 +247,7 @@ impl Shortcuts for RecordingShortcuts {
 struct FakeProcesses {
     terminated: Vec<String>,
     runs: Vec<(PathBuf, Vec<String>)>,
+    run_timeouts: Vec<Duration>,
     spawns: Vec<(PathBuf, Vec<String>)>,
     dir_deletes: Vec<PathBuf>,
     fail_runs: bool,
@@ -258,6 +269,17 @@ impl Processes for FakeProcesses {
         } else {
             Ok(())
         }
+    }
+
+    fn run_with_timeout(
+        &mut self,
+        exe: &Path,
+        args: &[&str],
+        timeout: Duration,
+    ) -> crate::Result<bool> {
+        self.run_timeouts.push(timeout);
+        self.run(exe, args)?;
+        Ok(true)
     }
 
     fn spawn_detached(&mut self, exe: &Path, args: &[&str]) -> crate::Result<()> {
@@ -588,11 +610,14 @@ fn desktop_shortcut_is_removed_when_not_requested() {
 }
 
 #[test]
-fn old_nsis_uninstaller_is_run_silently_and_errors_are_ignored() {
+fn old_nsis_uninstaller_is_run_in_place_and_cleaned_up() {
     let (_root, mut env) = test_env();
-    let old_uninstaller = env.local_app_data.join("Castlight").join("uninstall.exe");
-    fs::create_dir_all(old_uninstaller.parent().unwrap()).unwrap();
+    let old_dir = env.local_app_data.join("Castlight");
+    let old_uninstaller = old_dir.join("uninstall.exe");
+    fs::create_dir_all(&old_dir).unwrap();
     fs::write(&old_uninstaller, b"nsis").unwrap();
+    // A leftover file keeps the old directory from being empty.
+    fs::write(old_dir.join("castlight-app.exe"), b"old-app").unwrap();
     env.processes.fail_runs = true;
 
     install_with(
@@ -607,8 +632,109 @@ fn old_nsis_uninstaller_is_run_silently_and_errors_are_ignored() {
 
     assert_eq!(env.processes.runs.len(), 1);
     assert_eq!(env.processes.runs[0].0, old_uninstaller);
-    assert_eq!(env.processes.runs[0].1, vec!["/S".to_owned()]);
+    let args = &env.processes.runs[0].1;
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0], "/S");
+    let expected_dir_arg = format!("_?={}", old_dir.display());
+    assert_eq!(args.last(), Some(&expected_dir_arg));
+    assert!(!expected_dir_arg.contains('"'));
+    assert_eq!(
+        env.processes.run_timeouts,
+        vec![Duration::from_secs(60)],
+        "the old uninstaller must be waited for"
+    );
+
+    // `_?=` leaves the uninstaller behind; the installer removes it.
+    assert!(!old_uninstaller.exists());
+    // The directory is kept because it still has files in it.
+    assert!(old_dir.join("castlight-app.exe").is_file());
     assert_eq!(fs::read(app_exe(&env)).unwrap(), b"new-app");
+}
+
+#[test]
+fn old_nsis_uninstaller_directory_is_removed_when_empty() {
+    let (_root, mut env) = test_env();
+    let old_dir = env.local_app_data.join("Castlight");
+    fs::create_dir_all(&old_dir).unwrap();
+    fs::write(old_dir.join("uninstall.exe"), b"nsis").unwrap();
+
+    install_with(
+        &mut env,
+        b"new-app",
+        None,
+        "2",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(env.processes.runs.len(), 1);
+    assert!(!old_dir.exists());
+}
+
+#[test]
+fn old_uninstaller_arguments_keep_the_directory_last_and_unquoted() {
+    let dir = Path::new(r"C:\Users\Some Name\AppData\Local\Castlight");
+    let args = old_uninstaller_arguments(dir);
+
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0], "/S");
+    assert_eq!(args[1], r"_?=C:\Users\Some Name\AppData\Local\Castlight");
+    assert!(!args[1].contains('"'));
+}
+
+#[test]
+fn no_old_uninstaller_is_run_when_there_is_none() {
+    let (_root, mut env) = test_env();
+
+    install_with(
+        &mut env,
+        b"new-app",
+        None,
+        "2",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
+
+    assert!(env.processes.runs.is_empty());
+}
+
+#[test]
+fn install_fails_when_the_uninstall_entry_is_missing_after_writing() {
+    let (_root, mut env) = test_env();
+    env.registry.ignore_writes(UNINSTALL_KEY);
+
+    let error =
+        install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap_err();
+
+    match error {
+        crate::Error::Verification(message) => assert!(message.contains(UNINSTALL_KEY)),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn install_fails_when_the_autostart_value_is_missing_after_writing() {
+    let (_root, mut env) = test_env();
+    env.registry.ignore_writes(RUN_KEY);
+
+    let error = install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap_err();
+
+    match error {
+        crate::Error::Verification(message) => assert!(message.contains(RUN_VALUE)),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn install_does_not_require_the_autostart_value_when_it_is_disabled() {
+    let (_root, mut env) = test_env();
+    env.registry.ignore_writes(RUN_KEY);
+
+    install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
+
+    assert_eq!(env.registry.string(RUN_KEY, RUN_VALUE), None);
 }
 
 #[test]
