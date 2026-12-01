@@ -76,6 +76,44 @@ const UNINSTALL_STEPS: readonly Step[] = [
 const FAILURE =
   "Could not write to Program Files. Close any other copy of Castlight and try again.";
 
+/**
+ * Argument names each command declares in `src-tauri/src/commands.rs`, after
+ * the camelCase conversion Tauri applies to Rust snake_case parameters.
+ * Keep this in sync with the Rust signatures.
+ */
+const COMMAND_ARGS: Readonly<Record<string, readonly string[]>> = {
+  get_info: [],
+  install: ["opts"],
+  uninstall: ["removeSettings"],
+  launch_app: [],
+  quit: [],
+};
+
+/**
+ * Rejects a call the way Tauri's IPC layer does, so a misspelled or missing
+ * argument fails in mock testing instead of only in the packaged setup.
+ */
+function check_args(
+  command: string,
+  args: Readonly<Record<string, unknown>> = {},
+): void {
+  const expected = COMMAND_ARGS[command] ?? [];
+  for (const key of expected) {
+    if (!(key in args)) {
+      throw new Error(
+        `invalid args \`${key}\` for command \`${command}\`: command ${command} missing required key ${key}`,
+      );
+    }
+  }
+  for (const key of Object.keys(args)) {
+    if (!expected.includes(key)) {
+      throw new Error(
+        `invalid args \`${key}\` for command \`${command}\`: command ${command} does not have a key ${key}`,
+      );
+    }
+  }
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -103,6 +141,7 @@ function play(
 }
 
 export async function get_info(): Promise<Info> {
+  check_args("get_info");
   await delay(220);
   const base: Info = {
     mode: "install",
@@ -153,22 +192,26 @@ export async function get_info(): Promise<Info> {
   }
 }
 
-export async function install(_options: InstallOptions): Promise<void> {
+export async function install(args: { opts: InstallOptions }): Promise<void> {
+  check_args("install", args);
   const duration = scenario === "done" || scenario === "error" ? 1_600 : 3_000;
   return play(INSTALL_STEPS, duration, scenario === "error" ? 2 : -1);
 }
 
-export async function uninstall(_removeSettings: boolean): Promise<void> {
+export async function uninstall(args: { removeSettings: boolean }): Promise<void> {
+  check_args("uninstall", args);
   const duration = scenario === "uninstalled" ? 1_200 : 3_000;
   return play(UNINSTALL_STEPS, duration);
 }
 
 export async function launch_app(): Promise<void> {
+  check_args("launch_app");
   await delay(260);
   console.info("[mock] launch castlight-app.exe");
 }
 
 export function quit(): void {
+  check_args("quit");
   console.info("[mock] quit");
 }
 

@@ -60,14 +60,14 @@ export async function install(options: InstallOptions): Promise<void> {
   if (inTauri) return invoke("install", { opts: options });
   const dev = await mock();
   if (!dev) throw noBackend();
-  return dev.install(options);
+  return dev.install({ opts: options });
 }
 
 export async function uninstall(removeSettings: boolean): Promise<void> {
-  if (inTauri) return invoke("uninstall", { remove_settings: removeSettings });
+  if (inTauri) return invoke("uninstall", { removeSettings });
   const dev = await mock();
   if (!dev) throw noBackend();
-  return dev.uninstall(removeSettings);
+  return dev.uninstall({ removeSettings });
 }
 
 export async function launchApp(): Promise<void> {
