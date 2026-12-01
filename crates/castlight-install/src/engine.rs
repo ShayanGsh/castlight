@@ -1,13 +1,13 @@
 //! Install/uninstall steps and their filesystem/registry layout.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::env::Env;
+use crate::env::{Env, SpawnOutcome};
 use crate::{Error, RealEnv, Result};
 
 /// File name of the installed application executable.
@@ -26,6 +26,10 @@ pub const UNINSTALL_ARG: &str = "--uninstall";
 pub const QUIET_ARG: &str = "--quiet";
 /// Argument naming the temporary directory the uninstaller must delete last.
 pub const CLEANUP_DIR_ARG: &str = "--cleanup-dir";
+/// How long the relaunched uninstaller must stay alive to count as started.
+const RELAUNCH_STARTUP_GRACE: Duration = Duration::from_secs(2);
+/// Diagnostic log written to the environment's temp folder.
+const LOG_FILE: &str = "castlight-setup.log";
 
 /// The `Run` value written by `tauri-plugin-autostart` / `auto-launch`.
 pub(crate) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -363,7 +367,15 @@ pub fn uninstall_with(
 
     progress(Step::RemovingFiles);
     remove_file_if_exists(&app_exe(env))?;
-    remove_file_if_exists(&webview2_loader_path(env))?;
+    if let Err(e) = remove_file_if_exists(&webview2_loader_path(env)) {
+        // An in-place uninstall is running from the install folder, so its
+        // own loader is loaded and cannot be deleted yet. The scheduled
+        // folder removal below handles it after the process exits.
+        eprintln!(
+            "castlight-install: could not remove {}: {e}",
+            webview2_loader_path(env).display()
+        );
+    }
     let setup = setup_exe(env);
     if let Err(e) = remove_file_if_exists(&setup) {
         // The uninstaller usually lives in this directory. When it was
@@ -448,28 +460,181 @@ pub fn desktop_shortcut_exists_with(env: &dyn Env) -> bool {
 pub fn relaunch_from_temp_for_uninstall() -> Result<()> {
     let mut env = RealEnv::new()?;
     let original_args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    stage_uninstall_relaunch(&mut env, &original_args)?;
+    relaunch_from_temp_for_uninstall_with(&mut env, &original_args)?;
     std::process::exit(0);
 }
 
-/// The exact command line stored in the `Run` value by
-/// `tauri-plugin-autostart` (`auto-launch` formats it as
-/// `"<exe> <args joined by spaces>"`, without quoting the executable).
-pub fn autostart_command(app_exe: &Path) -> String {
-    format!("{} {}", app_exe.display(), MINIMIZED_ARG)
+/// [`relaunch_from_temp_for_uninstall`] using the supplied environment.
+///
+/// Returns `Ok(())` when the temporary copy is running and the caller should
+/// exit. Returns an error when the copy could not be prepared, could not be
+/// started, or exited during its startup grace period with a non-zero code;
+/// the temporary folder is then scheduled for deletion and the caller should
+/// uninstall in place instead.
+pub fn relaunch_from_temp_for_uninstall_with(
+    env: &mut dyn Env,
+    original_args: &[OsString],
+) -> Result<()> {
+    log_step(env, "preparing the temporary uninstaller");
+    let relaunch = match stage_uninstall_relaunch(env, original_args) {
+        Ok(relaunch) => relaunch,
+        Err(error) => {
+            log_step(
+                env,
+                &format!("could not prepare the temporary uninstaller: {error}"),
+            );
+            let dir = uninstall_temp_dir(env);
+            schedule_temp_cleanup(env, &dir);
+            return Err(error);
+        }
+    };
+
+    match relaunch.outcome {
+        SpawnOutcome::Running => {
+            log_step(
+                env,
+                &format!(
+                    "temporary uninstaller is running from {}",
+                    relaunch.dir.display()
+                ),
+            );
+            // This process is still running from the install folder and keeps
+            // its exe and loader locked. Schedule the folder for deletion
+            // after this process exits; the temp copy handles the rest.
+            schedule_install_dir_cleanup(env);
+            Ok(())
+        }
+        SpawnOutcome::Exited { code: 0 } => {
+            log_step(
+                env,
+                &format!(
+                    "temporary uninstaller from {} finished successfully",
+                    relaunch.dir.display()
+                ),
+            );
+            schedule_install_dir_cleanup(env);
+            Ok(())
+        }
+        outcome => {
+            let code = relaunch_failure_code(outcome).unwrap_or(-1);
+            log_step(
+                env,
+                &format!(
+                    "temporary uninstaller exited during startup with code {code}; \
+                     falling back to uninstalling in place"
+                ),
+            );
+            schedule_temp_cleanup(env, &relaunch.dir);
+            Err(Error::Process(format!(
+                "temporary uninstaller exited during startup with code {code}"
+            )))
+        }
+    }
+}
+
+/// Returns the exit code when a relaunch outcome means the temp copy did not
+/// start, and `None` when the copy is running or finished successfully.
+pub(crate) fn relaunch_failure_code(outcome: SpawnOutcome) -> Option<i32> {
+    match outcome {
+        SpawnOutcome::Exited { code } if code != 0 => Some(code),
+        _ => None,
+    }
+}
+
+/// Schedules deletion of the temporary uninstall folder and everything in it,
+/// including the copied `WebView2Loader.dll`.
+fn schedule_temp_cleanup(env: &mut dyn Env, dir: &Path) {
+    if !dir.exists() {
+        return;
+    }
+    match env.processes().schedule_dir_delete(dir) {
+        Ok(()) => log_step(env, &format!("scheduled deletion of {}", dir.display())),
+        Err(error) => log_step(
+            env,
+            &format!("could not schedule deletion of {}: {error}", dir.display()),
+        ),
+    }
+}
+
+/// Schedules deletion of the install folder after this process exits.
+///
+/// Needed when the uninstaller runs in place (or started a temp copy from the
+/// install folder): this process's own exe and loader stay locked until it is
+/// gone, so only a detached `rmdir /s /q` can remove the folder.
+fn schedule_install_dir_cleanup(env: &mut dyn Env) {
+    let dir = install_dir(env);
+    if !dir.exists() {
+        return;
+    }
+    match env.processes().schedule_dir_delete(&dir) {
+        Ok(()) => log_step(
+            env,
+            &format!("scheduled deletion of the install folder {}", dir.display()),
+        ),
+        Err(error) => log_step(
+            env,
+            &format!(
+                "could not schedule deletion of the install folder {}: {error}",
+                dir.display()
+            ),
+        ),
+    }
+}
+
+/// The directory that holds the temporary uninstaller.
+fn uninstall_temp_dir(env: &dyn Env) -> PathBuf {
+    env.temp_dir()
+        .join(format!("Castlight-Uninstall-{}", std::process::id()))
+}
+
+/// What [`stage_uninstall_relaunch`] prepared and how the copy behaved.
+pub(crate) struct UninstallRelaunch {
+    /// Temporary folder holding the copied setup and loader.
+    pub(crate) dir: PathBuf,
+    /// Result of watching the copy during its startup grace period.
+    pub(crate) outcome: SpawnOutcome,
 }
 
 pub(crate) fn stage_uninstall_relaunch(
     env: &mut dyn Env,
     original_args: &[OsString],
-) -> Result<PathBuf> {
+) -> Result<UninstallRelaunch> {
     let source = env.current_exe()?;
-    let dir = env
-        .temp_dir()
-        .join(format!("Castlight-Uninstall-{}", std::process::id()));
+    let source_dir = source
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| Error::Process(format!("{} has no parent directory", source.display())))?;
+    let dir = uninstall_temp_dir(env);
     fs::create_dir_all(&dir)?;
     let executable = dir.join(SETUP_EXE);
-    fs::copy(&source, &executable)?;
+    log_step(
+        env,
+        &format!("copying {} to {}", source.display(), executable.display()),
+    );
+    copy_verified(&source, &executable)?;
+    log_step(env, "copied the setup executable");
+
+    // A GNU-toolchain setup links WebView2Loader.dll dynamically, so the
+    // temporary copy cannot start without it.
+    let loader_source = source_dir.join(WEBVIEW2_LOADER_NAME);
+    if loader_source.is_file() {
+        let loader = dir.join(WEBVIEW2_LOADER_NAME);
+        log_step(
+            env,
+            &format!(
+                "copying {} to {}",
+                loader_source.display(),
+                loader.display()
+            ),
+        );
+        copy_verified(&loader_source, &loader)?;
+        log_step(env, "copied WebView2Loader.dll next to the temporary setup");
+    } else {
+        log_step(
+            env,
+            &format!("no {WEBVIEW2_LOADER_NAME} next to the setup; not copying one"),
+        );
+    }
 
     let mut args = vec![UNINSTALL_ARG.to_owned()];
     let mut skip_value = false;
@@ -493,8 +658,51 @@ pub(crate) fn stage_uninstall_relaunch(
     args.push(dir.display().to_string());
 
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    env.processes().spawn_detached(&executable, &refs)?;
-    Ok(dir)
+    log_step(env, &format!("starting {}", executable.display()));
+    let outcome =
+        env.processes()
+            .spawn_detached_checked(&executable, &refs, RELAUNCH_STARTUP_GRACE)?;
+    match outcome {
+        SpawnOutcome::Running => log_step(
+            env,
+            "temporary uninstaller survived its startup grace period",
+        ),
+        SpawnOutcome::Exited { code } => log_step(
+            env,
+            &format!(
+                "temporary uninstaller exited during its startup grace period with code {code}"
+            ),
+        ),
+    }
+    Ok(UninstallRelaunch { dir, outcome })
+}
+
+/// Appends a diagnostic line to `%TEMP%\castlight-setup.log`.
+///
+/// The file lives next to the temporary uninstall folder, not inside it, so it
+/// survives the folder's self-cleanup and leaves a trace of failed relaunches.
+fn log_step(env: &dyn Env, message: &str) {
+    eprintln!("castlight-install: {message}");
+    let _ = fs::create_dir_all(env.temp_dir());
+    let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(env.temp_dir().join(LOG_FILE))
+    else {
+        return;
+    };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    let _ = writeln!(file, "[{stamp} pid {}] {message}", std::process::id());
+}
+
+/// The exact command line stored in the `Run` value by
+/// `tauri-plugin-autostart` (`auto-launch` formats it as
+/// `"<exe> <args joined by spaces>"`, without quoting the executable).
+pub fn autostart_command(app_exe: &Path) -> String {
+    format!("{} {}", app_exe.display(), MINIMIZED_ARG)
 }
 
 pub(crate) fn parse_cleanup_dir(args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
@@ -590,6 +798,24 @@ fn copy_atomic(source: &Path, destination: &Path) -> Result<()> {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Copies `source` to `destination` and confirms the copy has the same length.
+///
+/// The uninstaller copy is only useful when it is complete, so a truncated or
+/// failed copy is turned into an error before it is launched.
+fn copy_verified(source: &Path, destination: &Path) -> Result<()> {
+    copy_atomic(source, destination)?;
+    let source_len = fs::metadata(source)?.len();
+    let destination_len = fs::metadata(destination)?.len();
+    if source_len != destination_len {
+        let _ = fs::remove_file(destination);
+        return Err(Error::Verification(format!(
+            "copy of {} is incomplete: {destination_len} of {source_len} bytes",
+            source.display()
+        )));
+    }
+    Ok(())
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<()> {

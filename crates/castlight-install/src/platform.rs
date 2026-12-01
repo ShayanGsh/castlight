@@ -26,7 +26,7 @@ mod imp {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_BINARY};
     use winreg::{RegKey, RegValue};
 
-    use crate::env::{Processes, Registry, Shortcuts};
+    use crate::env::{Processes, Registry, Shortcuts, SpawnOutcome};
     use crate::{Error, Result};
 
     /// `CREATE_NO_WINDOW` from `processthreadsapi.h`.
@@ -303,6 +303,35 @@ mod imp {
             Ok(())
         }
 
+        fn spawn_detached_checked(
+            &mut self,
+            exe: &Path,
+            args: &[&str],
+            startup_grace: Duration,
+        ) -> Result<SpawnOutcome> {
+            let mut child = Command::new(exe)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()?;
+            let millis = startup_grace.as_millis().min(u32::MAX as u128) as u32;
+            // SAFETY: the child owns the handle, which stays valid until the
+            // wait below returns and the child is dropped or reaped.
+            let wait = unsafe { WaitForSingleObject(child.as_raw_handle(), millis) };
+            match wait {
+                WAIT_OBJECT_0 => {
+                    let status = child.wait()?;
+                    Ok(SpawnOutcome::Exited {
+                        code: status.code().unwrap_or(-1),
+                    })
+                }
+                WAIT_TIMEOUT => Ok(SpawnOutcome::Running),
+                _ => Err(io::Error::last_os_error().into()),
+            }
+        }
+
         fn is_running(&mut self, exe_name: &str) -> Result<bool> {
             Ok(!find_process_ids(exe_name)?.is_empty())
         }
@@ -332,7 +361,7 @@ mod imp {
     use std::path::Path;
     use std::time::Duration;
 
-    use crate::env::{Processes, Registry, Shortcuts};
+    use crate::env::{Processes, Registry, Shortcuts, SpawnOutcome};
     use crate::{Error, Result};
 
     /// Stub registry backend for non-Windows targets.
@@ -394,6 +423,14 @@ mod imp {
             Err(Error::Unsupported)
         }
         fn spawn_detached(&mut self, _exe: &Path, _args: &[&str]) -> Result<()> {
+            Err(Error::Unsupported)
+        }
+        fn spawn_detached_checked(
+            &mut self,
+            _exe: &Path,
+            _args: &[&str],
+            _startup_grace: Duration,
+        ) -> Result<SpawnOutcome> {
             Err(Error::Unsupported)
         }
         fn schedule_dir_delete(&mut self, _dir: &Path) -> Result<()> {

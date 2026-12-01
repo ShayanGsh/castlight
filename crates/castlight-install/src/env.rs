@@ -63,6 +63,19 @@ pub trait Shortcuts {
     fn create(&mut self, link: &Path, target: &Path, args: &str, working_dir: &Path) -> Result<()>;
 }
 
+/// What a detached process did during its startup grace period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpawnOutcome {
+    /// The process was still running at the deadline.
+    #[default]
+    Running,
+    /// The process had already exited.
+    Exited {
+        /// Exit code reported by the process.
+        code: i32,
+    },
+}
+
 /// Process control used by install and uninstall.
 pub trait Processes {
     /// Terminates every process whose executable file name is `exe_name`
@@ -84,6 +97,20 @@ pub trait Processes {
     }
     /// Starts `exe` with `args` without waiting and without showing a window.
     fn spawn_detached(&mut self, exe: &Path, args: &[&str]) -> Result<()>;
+    /// Starts `exe` with `args` without waiting, then waits up to
+    /// `startup_grace` to see whether it survived startup.
+    ///
+    /// The default implementation delegates to [`Processes::spawn_detached`]
+    /// and reports that the process is still running.
+    fn spawn_detached_checked(
+        &mut self,
+        exe: &Path,
+        args: &[&str],
+        _startup_grace: Duration,
+    ) -> Result<SpawnOutcome> {
+        self.spawn_detached(exe, args)?;
+        Ok(SpawnOutcome::Running)
+    }
     /// Schedules deletion of `dir` after the current process has exited.
     fn schedule_dir_delete(&mut self, dir: &Path) -> Result<()>;
     /// Returns whether a process with the given executable file name is

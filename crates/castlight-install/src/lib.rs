@@ -32,11 +32,12 @@ mod tests;
 pub use engine::{
     autostart_command, desktop_shortcut_exists_with, install, install_with,
     installed_app_path_with, installed_setup_path_with, installed_version, installed_version_with,
-    relaunch_from_temp_for_uninstall, start_with_windows_enabled_with, uninstall, uninstall_with,
-    InstallInfo, InstallOptions, Step, APP_EXE_NAME, CLEANUP_DIR_ARG, QUIET_ARG, UNINSTALL_ARG,
-    WEBVIEW2_LOADER_NAME,
+    relaunch_from_temp_for_uninstall, relaunch_from_temp_for_uninstall_with,
+    start_with_windows_enabled_with, uninstall, uninstall_with, InstallInfo, InstallOptions, Step,
+    APP_EXE_NAME, CLEANUP_DIR_ARG, QUIET_ARG, UNINSTALL_ARG, WEBVIEW2_LOADER_NAME,
 };
-pub use env::{Env, Processes, RealEnv, Registry, Shortcuts};
+pub use env::{Env, Processes, RealEnv, Registry, Shortcuts, SpawnOutcome};
+pub use platform::PlatformProcesses;
 
 /// Errors returned by the installer engine.
 #[derive(Debug, thiserror::Error)]

@@ -6,13 +6,14 @@ mod commands;
 mod test_env;
 mod version;
 
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use castlight_install::{
     desktop_shortcut_exists_with, install_with, installed_app_path_with, installed_setup_path_with,
-    installed_version_with, relaunch_from_temp_for_uninstall, start_with_windows_enabled_with,
+    installed_version_with, relaunch_from_temp_for_uninstall_with, start_with_windows_enabled_with,
     uninstall_with, Env, InstallOptions, Processes, RealEnv, Registry, Shortcuts, APP_EXE_NAME,
 };
 
@@ -100,7 +101,7 @@ impl Env for SetupEnv {
 }
 
 fn main() {
-    let parsed = args::parse(std::env::args_os().skip(1));
+    let mut parsed = args::parse(std::env::args_os().skip(1));
     let test_root = std::env::var_os("CASTLIGHT_SETUP_TEST_ROOT").map(PathBuf::from);
 
     let mut env = match build_env(test_root.as_deref()) {
@@ -118,17 +119,33 @@ fn main() {
 
     // The copy installed under Programs is the uninstaller. Running from
     // there cannot delete itself, so hand the job to a temporary copy (the
-    // engine's `--cleanup-dir` relaunch). Test runs stay in-process.
-    if parsed.mode == LaunchMode::Uninstall && test_root.is_none() {
+    // engine's `--cleanup-dir` relaunch). When that copy cannot start, fall
+    // back to uninstalling in place and schedule the install folder for
+    // deletion after this process exits.
+    if parsed.mode == LaunchMode::Uninstall {
         if let Ok(current) = env.current_exe() {
             if same_existing_file(&current, &installed_setup_path_with(&env)) {
                 log(
                     "running from the install folder; relaunching the uninstaller from a temp copy",
                 );
-                if let Err(error) = relaunch_from_temp_for_uninstall() {
-                    log(&format!(
-                        "could not relaunch from a temp copy, continuing in place: {error}"
-                    ));
+                let original_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+                match relaunch_from_temp_for_uninstall_with(&mut env, &original_args) {
+                    Ok(()) => {
+                        log("the temporary uninstaller is running; exiting");
+                        std::process::exit(0);
+                    }
+                    Err(error) => {
+                        log(&format!(
+                            "could not relaunch from a temp copy, uninstalling in place: {error}"
+                        ));
+                        if let Some(dir) = installed_setup_path_with(&env).parent() {
+                            parsed.cleanup_dir = Some(dir.to_path_buf());
+                            log(&format!(
+                                "scheduled deletion of the install folder {} after this process exits",
+                                dir.display()
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -141,7 +158,7 @@ fn main() {
     }
 
     check_webview2();
-    if let Err(error) = commands::run_ui(env, parsed.mode, parsed.cleanup_dir) {
+    if let Err(error) = commands::run_ui(env, parsed.mode, parsed.cleanup_dir.take()) {
         log(&format!("could not start the setup window: {error}"));
         show_error(&format!(
             "Castlight Setup could not start its window.\n\n{error}"
@@ -274,19 +291,26 @@ fn same_existing_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Logs to stderr and, for sandboxed runs, to `setup.log` in the test root.
+/// Logs to stderr and to a diagnostic file.
+///
+/// Sandboxed runs use `setup.log` in the test root; real runs use
+/// `%TEMP%\castlight-setup.log`, so a failed background uninstall leaves a
+/// trace even though no window was shown.
 pub(crate) fn log(message: &str) {
     eprintln!("castlight-setup: {message}");
-    if let Some(root) = std::env::var_os("CASTLIGHT_SETUP_TEST_ROOT") {
-        let root = PathBuf::from(root);
-        let _ = std::fs::create_dir_all(&root);
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(root.join("setup.log"))
-        {
-            let _ = writeln!(file, "{message}");
+    let path = match std::env::var_os("CASTLIGHT_SETUP_TEST_ROOT") {
+        Some(root) => {
+            let root = PathBuf::from(root);
+            let _ = std::fs::create_dir_all(&root);
+            root.join("setup.log")
         }
+        None => std::env::temp_dir().join("castlight-setup.log"),
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{message}");
     }
 }
 

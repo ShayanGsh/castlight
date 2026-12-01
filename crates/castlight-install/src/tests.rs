@@ -10,14 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::engine::{
-    old_uninstaller_arguments, parse_cleanup_dir, stage_uninstall_relaunch, RUN_KEY, RUN_VALUE,
-    STARTUP_APPROVED_ENABLED, STARTUP_APPROVED_KEY, UNINSTALL_KEY,
+    old_uninstaller_arguments, parse_cleanup_dir, relaunch_failure_code, stage_uninstall_relaunch,
+    RUN_KEY, RUN_VALUE, STARTUP_APPROVED_ENABLED, STARTUP_APPROVED_KEY, UNINSTALL_KEY,
 };
 use crate::env::{Env, Processes, Registry, Shortcuts};
 use crate::{
     autostart_command, desktop_shortcut_exists_with, install_with, installed_app_path_with,
-    installed_setup_path_with, installed_version_with, start_with_windows_enabled_with,
-    uninstall_with, InstallOptions, Step, WEBVIEW2_LOADER_NAME,
+    installed_setup_path_with, installed_version_with, relaunch_from_temp_for_uninstall_with,
+    start_with_windows_enabled_with, uninstall_with, InstallOptions, SpawnOutcome, Step,
+    WEBVIEW2_LOADER_NAME,
 };
 
 // ---------------------------------------------------------------------------
@@ -251,6 +252,8 @@ struct FakeProcesses {
     spawns: Vec<(PathBuf, Vec<String>)>,
     dir_deletes: Vec<PathBuf>,
     fail_runs: bool,
+    fail_spawns: bool,
+    spawn_outcome: SpawnOutcome,
 }
 
 impl Processes for FakeProcesses {
@@ -283,11 +286,24 @@ impl Processes for FakeProcesses {
     }
 
     fn spawn_detached(&mut self, exe: &Path, args: &[&str]) -> crate::Result<()> {
+        if self.fail_spawns {
+            return Err(crate::Error::Process("simulated spawn failure".to_owned()));
+        }
         self.spawns.push((
             exe.to_path_buf(),
             args.iter().map(|arg| (*arg).to_owned()).collect(),
         ));
         Ok(())
+    }
+
+    fn spawn_detached_checked(
+        &mut self,
+        exe: &Path,
+        args: &[&str],
+        _startup_grace: Duration,
+    ) -> crate::Result<SpawnOutcome> {
+        self.spawn_detached(exe, args)?;
+        Ok(self.spawn_outcome)
     }
 
     fn schedule_dir_delete(&mut self, dir: &Path) -> crate::Result<()> {
@@ -888,11 +904,17 @@ fn relaunch_copies_setup_to_temp_and_passes_cleanup_dir() {
     let source = fs::read(&env.current_exe).unwrap();
     let original = vec![OsString::from("--uninstall"), OsString::from("--quiet")];
 
-    let dir = stage_uninstall_relaunch(&mut env, &original).unwrap();
+    let relaunch = stage_uninstall_relaunch(&mut env, &original).unwrap();
+    let dir = relaunch.dir;
 
+    assert_eq!(relaunch.outcome, SpawnOutcome::Running);
     assert!(dir.starts_with(&env.temp));
     let executable = dir.join("castlight-setup.exe");
     assert_eq!(fs::read(&executable).unwrap(), source);
+    assert!(
+        !dir.join(WEBVIEW2_LOADER_NAME).exists(),
+        "no loader is copied when the setup folder has none"
+    );
 
     let (spawned_exe, spawned_args) = &env.processes.spawns[0];
     assert_eq!(spawned_exe, &executable);
@@ -909,6 +931,91 @@ fn relaunch_copies_setup_to_temp_and_passes_cleanup_dir() {
         .position(|arg| arg == "--cleanup-dir")
         .unwrap();
     assert_eq!(spawned_args[index + 1], dir.display().to_string());
+}
+
+#[test]
+fn relaunch_copies_the_webview2_loader_when_present() {
+    let (root, mut env) = test_env();
+    // The GNU build places the loader next to the setup executable.
+    fs::write(root.0.join(WEBVIEW2_LOADER_NAME), b"loader-binary").unwrap();
+
+    let relaunch = stage_uninstall_relaunch(&mut env, &[OsString::from("--uninstall")]).unwrap();
+
+    assert_eq!(
+        fs::read(relaunch.dir.join("castlight-setup.exe")).unwrap(),
+        b"setup-binary"
+    );
+    assert_eq!(
+        fs::read(relaunch.dir.join(WEBVIEW2_LOADER_NAME)).unwrap(),
+        b"loader-binary"
+    );
+    let log = fs::read_to_string(env.temp.join("castlight-setup.log")).unwrap();
+    assert!(log.contains("copied the setup executable"));
+    assert!(log.contains("copied WebView2Loader.dll"));
+}
+
+#[test]
+fn relaunch_falls_back_only_when_the_temp_copy_dies_with_an_error() {
+    assert_eq!(relaunch_failure_code(SpawnOutcome::Running), None);
+    assert_eq!(
+        relaunch_failure_code(SpawnOutcome::Exited { code: 0 }),
+        None
+    );
+    assert_eq!(
+        relaunch_failure_code(SpawnOutcome::Exited { code: 1 }),
+        Some(1)
+    );
+    assert_eq!(
+        relaunch_failure_code(SpawnOutcome::Exited { code: -1073741515 }),
+        Some(-1073741515)
+    );
+}
+
+#[test]
+fn successful_relaunch_schedules_install_folder_cleanup() {
+    let (_root, mut env) = test_env();
+    fs::create_dir_all(install_dir(&env)).unwrap();
+
+    relaunch_from_temp_for_uninstall_with(
+        &mut env,
+        &[OsString::from("--uninstall"), OsString::from("--quiet")],
+    )
+    .unwrap();
+
+    assert_eq!(env.processes.dir_deletes, vec![install_dir(&env)]);
+}
+
+#[test]
+fn relaunch_falls_back_when_the_temp_copy_exits_during_startup() {
+    let (_root, mut env) = test_env();
+    env.processes.spawn_outcome = SpawnOutcome::Exited { code: 5 };
+    let original = vec![OsString::from("--uninstall"), OsString::from("--quiet")];
+
+    let error = relaunch_from_temp_for_uninstall_with(&mut env, &original).unwrap_err();
+
+    assert!(error.to_string().contains('5'));
+    assert_eq!(env.processes.dir_deletes.len(), 1);
+    let dir = &env.processes.dir_deletes[0];
+    assert!(dir.starts_with(&env.temp));
+    assert!(dir.join("castlight-setup.exe").is_file());
+    let log = fs::read_to_string(env.temp.join("castlight-setup.log")).unwrap();
+    assert!(log.contains("falling back to uninstalling in place"));
+}
+
+#[test]
+fn relaunch_falls_back_when_the_temp_copy_cannot_be_started() {
+    let (_root, mut env) = test_env();
+    env.processes.fail_spawns = true;
+
+    let error = relaunch_from_temp_for_uninstall_with(
+        &mut env,
+        &[OsString::from("--uninstall"), OsString::from("--quiet")],
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("simulated spawn failure"));
+    assert_eq!(env.processes.dir_deletes.len(), 1);
+    assert!(env.processes.dir_deletes[0].starts_with(&env.temp));
 }
 
 #[test]

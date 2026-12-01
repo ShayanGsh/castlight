@@ -2,15 +2,19 @@
 //!
 //! Every profile root points under the test folder and the registry is a JSON
 //! file there, so the whole install/uninstall flow can run without touching
-//! the real user profile or `HKEY_CURRENT_USER`. Process actions are no-ops:
-//! nothing is killed, nothing is started and no cleanup command is scheduled.
+//! the real user profile or `HKEY_CURRENT_USER`. Process actions stay safe:
+//! nothing is killed and nothing outside the test root is started. The
+//! uninstall relaunch and its cleanup command are real, because the sandbox
+//! test has to exercise the temporary copy and the folder deletion.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use castlight_install::{Env, Error, Processes, Registry, Result, Shortcuts};
+use castlight_install::{
+    Env, Error, PlatformProcesses, Processes, Registry, Result, Shortcuts, SpawnOutcome,
+};
 use serde::{Deserialize, Serialize};
 
 /// Environment whose roots all live under one test directory.
@@ -42,7 +46,9 @@ impl TestEnv {
             app_data,
             desktop,
             temp_dir,
-            processes: TestProcesses,
+            processes: TestProcesses {
+                real: PlatformProcesses,
+            },
             shortcuts: TestShortcuts,
         })
     }
@@ -224,7 +230,11 @@ impl Registry for FileRegistry {
 // Process and shortcut backends
 // ---------------------------------------------------------------------------
 
-struct TestProcesses;
+struct TestProcesses {
+    /// Used only for the uninstall relaunch and its cleanup, which point at
+    /// paths under the test root.
+    real: PlatformProcesses,
+}
 
 impl Processes for TestProcesses {
     fn terminate_by_name(&mut self, exe_name: &str, _timeout: Duration) -> Result<()> {
@@ -245,19 +255,33 @@ impl Processes for TestProcesses {
 
     fn spawn_detached(&mut self, exe: &Path, args: &[&str]) -> Result<()> {
         eprintln!(
-            "castlight-setup/test: not starting {} {}",
+            "castlight-setup/test: starting {} {}",
             exe.display(),
             args.join(" ")
         );
-        Ok(())
+        self.real.spawn_detached(exe, args)
+    }
+
+    fn spawn_detached_checked(
+        &mut self,
+        exe: &Path,
+        args: &[&str],
+        startup_grace: Duration,
+    ) -> Result<SpawnOutcome> {
+        eprintln!(
+            "castlight-setup/test: starting and watching {} {}",
+            exe.display(),
+            args.join(" ")
+        );
+        self.real.spawn_detached_checked(exe, args, startup_grace)
     }
 
     fn schedule_dir_delete(&mut self, dir: &Path) -> Result<()> {
         eprintln!(
-            "castlight-setup/test: not scheduling deletion of {}",
+            "castlight-setup/test: scheduling deletion of {}",
             dir.display()
         );
-        Ok(())
+        self.real.schedule_dir_delete(dir)
     }
 
     fn is_running(&mut self, _exe_name: &str) -> Result<bool> {
