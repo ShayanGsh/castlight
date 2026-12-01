@@ -277,6 +277,8 @@ name = "castlight-app"
 version = "0.1.0"
 dependencies = [
  "castlight-core",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
 ]
