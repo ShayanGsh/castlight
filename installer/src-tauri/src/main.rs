@@ -20,8 +20,17 @@ use args::{LaunchMode, ParsedArgs};
 /// The application executable embedded by `build.rs`. Empty in development
 /// builds, which makes the UI report a development build and disable Install.
 pub(crate) const PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.exe"));
+/// Optional WebView2 loader DLL embedded by `build.rs`. GNU-toolchain app
+/// builds place it next to their executable; MSVC builds leave it empty.
+pub(crate) const WEBVIEW2_LOADER: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/webview2-loader.dll"));
 /// Version of the setup executable (and of the app it installs).
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The embedded loader, or `None` for builds that do not need one.
+pub(crate) fn webview2_loader_payload() -> Option<&'static [u8]> {
+    (!WEBVIEW2_LOADER.is_empty()).then_some(WEBVIEW2_LOADER)
+}
 
 /// Real user environment, or the sandbox selected by
 /// `CASTLIGHT_SETUP_TEST_ROOT`.
@@ -176,8 +185,15 @@ fn install_quiet(env: &mut dyn Env) -> Result<(), String> {
     if PAYLOAD.is_empty() {
         return Err("this build has no application payload".to_owned());
     }
-    install_with(env, PAYLOAD, VERSION, &InstallOptions::default(), |_| {})
-        .map_err(|e| e.to_string())?;
+    install_with(
+        env,
+        PAYLOAD,
+        webview2_loader_payload(),
+        VERSION,
+        &InstallOptions::default(),
+        |_| {},
+    )
+    .map_err(|e| e.to_string())?;
     log("installed with default options");
     Ok(())
 }
@@ -197,7 +213,15 @@ fn update_quiet(env: &mut dyn Env) -> Result<(), String> {
         options.start_with_windows, options.desktop_shortcut
     ));
 
-    install_with(env, PAYLOAD, VERSION, &options, |_| {}).map_err(|e| e.to_string())?;
+    install_with(
+        env,
+        PAYLOAD,
+        webview2_loader_payload(),
+        VERSION,
+        &options,
+        |_| {},
+    )
+    .map_err(|e| e.to_string())?;
 
     if was_running {
         let app = installed_app_path_with(env);

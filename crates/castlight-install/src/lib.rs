@@ -1,8 +1,9 @@
 //! Install and uninstall engine for the Castlight desktop app.
 //!
 //! This crate is a library only: the setup UI lives in a separate binary. It
-//! writes the application payload under `%LOCALAPPDATA%\Programs\Castlight`,
-//! installs a copy of the setup executable as the uninstaller, creates the
+//! writes the application payload (and, for GNU builds, the optional
+//! `WebView2Loader.dll`) under `%LOCALAPPDATA%\Programs\Castlight`, installs a
+//! copy of the setup executable as the uninstaller, creates the
 //! Start menu and optional desktop shortcuts, and maintains the per-user
 //! uninstall entry and autostart value.
 //!
@@ -33,6 +34,7 @@ pub use engine::{
     installed_app_path_with, installed_setup_path_with, installed_version, installed_version_with,
     relaunch_from_temp_for_uninstall, start_with_windows_enabled_with, uninstall, uninstall_with,
     InstallInfo, InstallOptions, Step, APP_EXE_NAME, CLEANUP_DIR_ARG, QUIET_ARG, UNINSTALL_ARG,
+    WEBVIEW2_LOADER_NAME,
 };
 pub use env::{Env, Processes, RealEnv, Registry, Shortcuts};
 

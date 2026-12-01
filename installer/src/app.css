@@ -7,6 +7,10 @@ body,
   height: 100%;
 }
 
+#app {
+  background: var(--cl-bg);
+}
+
 html {
   background: var(--cl-bg);
   overflow: hidden;

@@ -18,7 +18,8 @@
         "resizable": false,
         "decorations": false,
         "shadow": true,
-        "center": true
+        "center": true,
+        "backgroundColor": "#0f1116"
       }
     ],
     "security": {

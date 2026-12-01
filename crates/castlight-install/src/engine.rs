@@ -12,6 +12,9 @@ use crate::{RealEnv, Result};
 
 /// File name of the installed application executable.
 pub const APP_EXE_NAME: &str = "castlight-app.exe";
+/// File name of the WebView2 loader DLL that GNU-toolchain builds need next to
+/// the application executable.
+pub const WEBVIEW2_LOADER_NAME: &str = "WebView2Loader.dll";
 const SETUP_EXE: &str = "castlight-setup.exe";
 const MINIMIZED_ARG: &str = "--minimized";
 
@@ -90,23 +93,36 @@ pub struct InstallInfo {
 
 /// Installs `payload_exe` for the current user.
 ///
-/// See [`install_with`] for the injectable-environment variant.
+/// `webview2_loader` is the optional `WebView2Loader.dll` that GNU-toolchain
+/// builds place next to the application executable. See [`install_with`] for
+/// the injectable-environment variant.
 pub fn install(
     payload_exe: &[u8],
+    webview2_loader: Option<&[u8]>,
     version: &str,
     opts: &InstallOptions,
     progress: impl FnMut(Step),
 ) -> Result<InstallInfo> {
     let mut env = RealEnv::new()?;
-    install_with(&mut env, payload_exe, version, opts, progress)
+    install_with(
+        &mut env,
+        payload_exe,
+        webview2_loader,
+        version,
+        opts,
+        progress,
+    )
 }
 
 /// Installs `payload_exe` using the supplied environment.
 ///
+/// `webview2_loader` is written next to the application executable when
+/// present; when it is absent, a stale copy from an earlier install is removed.
+///
 /// The sequence is:
 /// 1. close any running `castlight-app.exe`;
 /// 2. run the old NSIS uninstaller silently, if present;
-/// 3. write the application payload atomically;
+/// 3. write the application payload (and optional loader) atomically;
 /// 4. copy the running setup executable into the install directory;
 /// 5. create/update shortcuts;
 /// 6. write the uninstall registry entry;
@@ -114,6 +130,7 @@ pub fn install(
 pub fn install_with(
     env: &mut dyn Env,
     payload_exe: &[u8],
+    webview2_loader: Option<&[u8]>,
     version: &str,
     opts: &InstallOptions,
     mut progress: impl FnMut(Step),
@@ -142,6 +159,11 @@ pub fn install_with(
     fs::create_dir_all(&dir)?;
     let app = app_exe(env);
     write_atomic(&app, payload_exe)?;
+    let loader = webview2_loader_path(env);
+    match webview2_loader {
+        Some(bytes) => write_atomic(&loader, bytes)?,
+        None => remove_file_if_exists(&loader)?,
+    }
 
     progress(Step::WritingUninstaller);
     let setup = setup_exe(env);
@@ -253,6 +275,7 @@ pub fn uninstall_with(
 
     progress(Step::RemovingFiles);
     remove_file_if_exists(&app_exe(env))?;
+    remove_file_if_exists(&webview2_loader_path(env))?;
     let setup = setup_exe(env);
     if let Err(e) = remove_file_if_exists(&setup) {
         // The uninstaller usually lives in this directory. When it was
@@ -406,6 +429,10 @@ fn app_exe(env: &dyn Env) -> PathBuf {
 
 fn setup_exe(env: &dyn Env) -> PathBuf {
     install_dir(env).join(SETUP_EXE)
+}
+
+fn webview2_loader_path(env: &dyn Env) -> PathBuf {
+    install_dir(env).join(WEBVIEW2_LOADER_NAME)
 }
 
 /// Location used by the 0.1.0 NSIS installer.

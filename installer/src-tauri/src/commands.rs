@@ -10,7 +10,7 @@ use castlight_install::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{log, LaunchMode, SetupEnv, PAYLOAD, VERSION};
+use crate::{log, webview2_loader_payload, LaunchMode, SetupEnv, PAYLOAD, VERSION};
 
 /// Everything the window needs to know at startup.
 #[derive(Debug, Clone, Serialize)]
@@ -109,8 +109,15 @@ pub async fn install(
         start_with_windows: opts.start_with_windows,
         desktop_shortcut: opts.desktop_shortcut,
     };
-    install_with(env, PAYLOAD, VERSION, &options, progress_to(&app, false))
-        .map_err(|e| e.to_string())?;
+    install_with(
+        env,
+        PAYLOAD,
+        webview2_loader_payload(),
+        VERSION,
+        &options,
+        progress_to(&app, false),
+    )
+    .map_err(|e| e.to_string())?;
     log("install finished");
     Ok(())
 }
@@ -212,6 +219,35 @@ fn step_percent(step: Step, uninstall: bool) -> u8 {
         .unwrap_or(100)
 }
 
+/// Paints Windows' 1 px frameless-window border in the app's border colour.
+///
+/// Without this DWM keeps a light line around the rounded window, which reads
+/// as the white frame the webview background used to show.
+#[cfg(windows)]
+fn match_system_border(app: &tauri::AppHandle) {
+    use std::ffi::c_void;
+
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR};
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    // COLORREF is 0x00BBGGRR; this is #2a2e38, the app's line colour.
+    let color: u32 = 0x0038_2e2a;
+    // SAFETY: `hwnd` is the live window handle and `color` outlives the call.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd.0,
+            DWMWA_BORDER_COLOR as u32,
+            &color as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 /// Builds and runs the setup window.
 pub fn run_ui(env: SetupEnv, mode: LaunchMode, cleanup_dir: Option<PathBuf>) -> tauri::Result<()> {
     let env: Box<dyn Env + Send> = Box::new(env);
@@ -225,6 +261,9 @@ pub fn run_ui(env: SetupEnv, mode: LaunchMode, cleanup_dir: Option<PathBuf>) -> 
             get_info, install, uninstall, launch_app, quit
         ])
         .build(tauri::generate_context!())?;
+
+    #[cfg(windows)]
+    match_system_border(app.handle());
 
     app.run(|handle, event| {
         if let tauri::RunEvent::Exit = event {

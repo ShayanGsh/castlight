@@ -17,7 +17,7 @@ use crate::env::{Env, Processes, Registry, Shortcuts};
 use crate::{
     autostart_command, desktop_shortcut_exists_with, install_with, installed_app_path_with,
     installed_setup_path_with, installed_version_with, start_with_windows_enabled_with,
-    uninstall_with, InstallOptions, Step,
+    uninstall_with, InstallOptions, Step, WEBVIEW2_LOADER_NAME,
 };
 
 // ---------------------------------------------------------------------------
@@ -297,6 +297,10 @@ fn setup_exe(env: &FakeEnv) -> PathBuf {
     install_dir(env).join("castlight-setup.exe")
 }
 
+fn webview2_loader(env: &FakeEnv) -> PathBuf {
+    install_dir(env).join(WEBVIEW2_LOADER_NAME)
+}
+
 fn start_menu_link(env: &FakeEnv) -> PathBuf {
     env.app_data
         .join("Microsoft")
@@ -332,6 +336,7 @@ fn install_writes_app_setup_and_shortcuts() {
     let info = install_with(
         &mut env,
         b"app-payload",
+        None,
         "1.2.3",
         &options(true, true),
         |step| steps.push(step),
@@ -365,9 +370,72 @@ fn install_writes_app_setup_and_shortcuts() {
 }
 
 #[test]
+fn install_writes_the_webview2_loader_when_present() {
+    let (_root, mut env) = test_env();
+
+    install_with(
+        &mut env,
+        b"app-payload",
+        Some(b"loader-binary"),
+        "1.2.3",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(fs::read(webview2_loader(&env)).unwrap(), b"loader-binary");
+}
+
+#[test]
+fn install_removes_a_stale_webview2_loader_when_absent() {
+    let (_root, mut env) = test_env();
+    install_with(
+        &mut env,
+        b"x",
+        Some(b"loader-binary"),
+        "1",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
+    assert!(webview2_loader(&env).is_file());
+
+    install_with(&mut env, b"x", None, "2", &options(false, false), |_| {}).unwrap();
+
+    assert!(!webview2_loader(&env).exists());
+}
+
+#[test]
+fn uninstall_removes_the_webview2_loader() {
+    let (_root, mut env) = test_env();
+    install_with(
+        &mut env,
+        b"x",
+        Some(b"loader-binary"),
+        "1",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
+    assert!(webview2_loader(&env).is_file());
+
+    uninstall_with(&mut env, false, None, |_| {}).unwrap();
+
+    assert!(!webview2_loader(&env).exists());
+}
+
+#[test]
 fn install_writes_uninstall_registry_entries() {
     let (_root, mut env) = test_env();
-    install_with(&mut env, b"x", "2.0.1", &options(false, false), |_| {}).unwrap();
+    install_with(
+        &mut env,
+        b"x",
+        None,
+        "2.0.1",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
 
     let dir = install_dir(&env).display().to_string();
     let app = app_exe(&env).display().to_string();
@@ -412,7 +480,7 @@ fn install_writes_uninstall_registry_entries() {
 #[test]
 fn autostart_run_value_matches_the_plugin_format() {
     let (_root, mut env) = test_env();
-    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
 
     let expected = format!("{} --minimized", app_exe(&env).display());
     assert_eq!(
@@ -437,10 +505,10 @@ fn autostart_run_value_matches_the_plugin_format() {
 fn reinstall_without_autostart_removes_the_run_value() {
     let (_root, mut env) = test_env();
 
-    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
     assert!(env.registry.string(RUN_KEY, RUN_VALUE).is_some());
 
-    install_with(&mut env, b"x", "2", &options(false, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "2", &options(false, false), |_| {}).unwrap();
     assert_eq!(env.registry.string(RUN_KEY, RUN_VALUE), None);
 }
 
@@ -449,7 +517,7 @@ fn install_writes_startup_approved_only_when_the_key_exists() {
     let (_root, mut env) = test_env();
     env.registry.create_key(STARTUP_APPROVED_KEY);
 
-    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
     assert_eq!(
         env.registry.binary(STARTUP_APPROVED_KEY, RUN_VALUE),
         Some(&STARTUP_APPROVED_ENABLED[..])
@@ -459,7 +527,7 @@ fn install_writes_startup_approved_only_when_the_key_exists() {
 #[test]
 fn install_does_not_create_the_startup_approved_key() {
     let (_root, mut env) = test_env();
-    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
     assert!(!env.registry.has_key(STARTUP_APPROVED_KEY));
     assert!(env.registry.string(RUN_KEY, RUN_VALUE).is_some());
 }
@@ -472,6 +540,7 @@ fn reinstall_overwrites_files_and_keeps_settings() {
     install_with(
         &mut env,
         b"version-one",
+        None,
         "1.0.0",
         &options(true, true),
         |_| {},
@@ -482,6 +551,7 @@ fn reinstall_overwrites_files_and_keeps_settings() {
     install_with(
         &mut env,
         b"version-two-is-longer",
+        None,
         "2.0.0",
         &options(true, true),
         |_| {},
@@ -501,10 +571,10 @@ fn reinstall_overwrites_files_and_keeps_settings() {
 fn desktop_shortcut_is_removed_when_not_requested() {
     let (_root, mut env) = test_env();
 
-    install_with(&mut env, b"x", "1", &options(false, true), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(false, true), |_| {}).unwrap();
     assert!(desktop_link(&env).is_file());
 
-    install_with(&mut env, b"x", "1", &options(false, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
     assert!(!desktop_link(&env).exists());
     assert!(start_menu_link(&env).is_file());
     assert_eq!(
@@ -525,7 +595,15 @@ fn old_nsis_uninstaller_is_run_silently_and_errors_are_ignored() {
     fs::write(&old_uninstaller, b"nsis").unwrap();
     env.processes.fail_runs = true;
 
-    install_with(&mut env, b"new-app", "2", &options(false, false), |_| {}).unwrap();
+    install_with(
+        &mut env,
+        b"new-app",
+        None,
+        "2",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
 
     assert_eq!(env.processes.runs.len(), 1);
     assert_eq!(env.processes.runs[0].0, old_uninstaller);
@@ -538,7 +616,15 @@ fn installed_version_reads_the_uninstall_key() {
     let (_root, mut env) = test_env();
     assert_eq!(installed_version_with(&mut env), None);
 
-    install_with(&mut env, b"x", "3.4.5", &options(false, false), |_| {}).unwrap();
+    install_with(
+        &mut env,
+        b"x",
+        None,
+        "3.4.5",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
     assert_eq!(installed_version_with(&mut env).as_deref(), Some("3.4.5"));
 
     env.registry.delete_key(UNINSTALL_KEY).unwrap();
@@ -552,7 +638,7 @@ fn installed_version_reads_the_uninstall_key() {
 #[test]
 fn uninstall_keeps_settings_by_default() {
     let (_root, mut env) = test_env();
-    install_with(&mut env, b"x", "1", &options(true, true), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(true, true), |_| {}).unwrap();
     create_settings(&env);
 
     let mut steps = Vec::new();
@@ -578,7 +664,7 @@ fn uninstall_keeps_settings_by_default() {
 #[test]
 fn uninstall_removes_settings_when_asked() {
     let (_root, mut env) = test_env();
-    install_with(&mut env, b"x", "1", &options(false, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
     create_settings(&env);
 
     uninstall_with(&mut env, true, None, |_| {}).unwrap();
@@ -589,7 +675,7 @@ fn uninstall_removes_settings_when_asked() {
 #[test]
 fn uninstall_schedules_cleanup_of_the_temp_directory() {
     let (_root, mut env) = test_env();
-    install_with(&mut env, b"x", "1", &options(false, false), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
 
     let cleanup = env.temp.join("Castlight-Uninstall-1234");
     uninstall_with(&mut env, false, Some(&cleanup), |_| {}).unwrap();
@@ -608,7 +694,7 @@ fn update_helpers_reflect_the_installed_options() {
     assert!(!start_with_windows_enabled_with(&mut env));
     assert!(!desktop_shortcut_exists_with(&env));
 
-    install_with(&mut env, b"x", "1", &options(true, true), |_| {}).unwrap();
+    install_with(&mut env, b"x", None, "1", &options(true, true), |_| {}).unwrap();
 
     assert!(start_with_windows_enabled_with(&mut env));
     assert!(desktop_shortcut_exists_with(&env));
