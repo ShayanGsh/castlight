@@ -11,7 +11,9 @@
 
 **[Download](https://github.com/ShayanGsh/castlight/releases/latest)** · [Features](#features) · [Why](#why-i-made-this) · [Supported mics](#supported-mics) · [Roadmap](#roadmap)
 
-<!-- Screenshot goes here once the new UI lands -->
+<br>
+
+<img src="design/screenshot.png" alt="The Castlight window: a lit QuadCast 2 preview with sliders for the top and bottom lights" width="380">
 
 </div>
 

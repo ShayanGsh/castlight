@@ -44,6 +44,10 @@
   /** Where to read how to add support for a model Castlight cannot drive yet. */
   const SUPPORT_URL =
     "https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md";
+  /** Quiet line shown while no mic is around. */
+  const PLUG_IN = "Plug in your mic — Castlight will connect automatically.";
+  /** The backend's own wording when no supported mic is present. */
+  const NOT_FOUND = "no supported microphone found";
 
   let levels = $state<Record<ZoneKey, number>>({ top: 15, bottom: 0 });
   let remembered = $state<Record<ZoneKey, number>>({ top: 15, bottom: 15 });
@@ -61,6 +65,22 @@
   let statusLabel = $derived(
     connected ? "Connected" : unsupported ? "Not supported" : "Mic not found",
   );
+
+  /** The backend detail can be a raw HID path; that only ever goes to the console. */
+  const looksLikePath = (text: string) =>
+    text.includes("\\\\?\\") || /hid#/i.test(text);
+
+  /**
+   * Human line for the footer. `null` means there is nothing worth saying, which
+   * is the normal connected case: the zones get the room instead.
+   */
+  let notice = $derived.by(() => {
+    if (connected || unsupported) return null;
+    const text = detail.trim();
+    if (text === "" || text === "Starting…") return null;
+    if (text === NOT_FOUND || looksLikePath(text)) return PLUG_IN;
+    return text;
+  });
 
   // Leading + trailing throttle: the first change goes out at once, later ones
   // are coalesced so dragging never floods the backend.
@@ -124,6 +144,13 @@
     detail = status.detail;
     model = status.model;
     modelName = status.model_name;
+    // The raw detail (often a HID device path) is for debugging only.
+    console.debug("device status", {
+      connected: status.connected,
+      supported: status.supported,
+      detail: status.detail,
+      model: status.model,
+    });
   }
 
   onMount(() => {
@@ -233,9 +260,11 @@
     {/if}
   </div>
 
-  <footer class="foot">
-    <span class="detail" title={detail}>{detail}</span>
-  </footer>
+  {#if notice}
+    <footer class="foot">
+      <span class="detail">{notice}</span>
+    </footer>
+  {/if}
 </main>
 
 <style>
@@ -485,6 +514,8 @@
 
   /* ---------- footer ---------- */
 
+  /* Only rendered when there is something human to say, so the mic's tile can
+     take the freed space while it is connected. */
   .foot {
     display: flex;
     flex: none;
@@ -494,11 +525,9 @@
   }
 
   .detail {
-    overflow: hidden;
     font-size: var(--cl-text-xs);
+    line-height: 1.35;
     color: var(--cl-text-faint);
-    white-space: nowrap;
-    text-overflow: ellipsis;
   }
 
   @media (prefers-reduced-motion: reduce) {
