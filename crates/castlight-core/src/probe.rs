@@ -14,11 +14,11 @@ use std::time::Duration;
 
 /// Where the report is written, relative to the current directory.
 pub const REPORT_FILE: &str = "castlight-probe-report.md";
-/// Where the user should paste the report.
+/// The device-support issue form.
 pub const ISSUE_URL: &str =
     "https://github.com/ShayanGsh/castlight/issues/new?template=device-support.yml";
-/// The last line printed by `castlight probe`.
-pub const OUTRO: &str = "Please open an issue at https://github.com/ShayanGsh/castlight/issues/new?template=device-support.yml and paste this report.";
+/// The `id` of the issue form field the report is pasted into.
+pub const ISSUE_REPORT_FIELD: &str = "Probe report";
 /// One-liner for users whose mic Castlight does not recognise.
 pub const PNP_HINT: &str = "Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match 'VID_(03F0|0951)' } | Select-Object FriendlyName, InstanceId";
 
@@ -247,6 +247,61 @@ impl Report {
         }
 
         s
+    }
+}
+
+/// Title of the issue the report is meant for, e.g. `[Device] QuadCast 2`.
+pub fn issue_title(model: MicModel) -> String {
+    format!("[Device] {}", model.name())
+}
+
+/// Link to the device-support issue form, prefilled with the title and the
+/// model dropdown.
+///
+/// GitHub prefills issue-form fields from query parameters named after the
+/// field `id`, which is why the parameter is `model` and the value is the
+/// option text (`QuadCast 2 S`, not `quadcast-2s`).
+pub fn issue_url(model: MicModel) -> String {
+    format!(
+        "{ISSUE_URL}&title={}&model={}",
+        url_encode(&issue_title(model)),
+        url_encode(model.name())
+    )
+}
+
+/// Percent-encode `text` for use in a URL query parameter.
+fn url_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The last thing `castlight probe` prints.
+///
+/// `copied` says whether the clipboard step worked and `opened_browser`
+/// whether the issue form was opened; the message only promises what actually
+/// happened.
+pub fn share_message(copied: bool, opened_browser: bool, path: &str) -> String {
+    match (copied, opened_browser) {
+        (true, true) => format!(
+            "Your report is copied. In the browser, click the '{ISSUE_REPORT_FIELD}' box and press Ctrl+V, then submit. (It's also saved here: {path})"
+        ),
+        (true, false) => format!(
+            "Your report is copied. Open {ISSUE_URL} and click the '{ISSUE_REPORT_FIELD}' box, then press Ctrl+V and submit. (It's also saved here: {path})"
+        ),
+        (false, true) => format!(
+            "Could not copy the report to the clipboard. Drag the report file into the '{ISSUE_REPORT_FIELD}' box in the browser, or open it and paste its contents. (It's saved here: {path})"
+        ),
+        (false, false) => format!(
+            "Could not copy the report to the clipboard. Open {path}, copy its contents into the '{ISSUE_REPORT_FIELD}' box at {ISSUE_URL}, and submit."
+        ),
     }
 }
 
@@ -1012,5 +1067,54 @@ mod tests {
         let md = report.to_markdown();
         assert!(md.contains("e) something else: red \\| then blue"));
         assert!(md.contains("- one two"));
+    }
+
+    #[test]
+    fn issue_url_prefills_the_title_and_model_field() {
+        assert_eq!(issue_title(MicModel::QuadCast2), "[Device] QuadCast 2");
+
+        let url = issue_url(MicModel::QuadCast2S);
+        assert!(url.starts_with(ISSUE_URL), "{url}");
+        assert!(
+            url.contains("&title=%5BDevice%5D%20QuadCast%202%20S"),
+            "{url}"
+        );
+        assert!(url.contains("&model=QuadCast%202%20S"), "{url}");
+        assert!(!url.contains(' '), "the URL must not contain raw spaces");
+        assert!(!url.contains('['), "the title must be encoded");
+
+        let duo = issue_url(MicModel::DuoCast);
+        assert!(duo.ends_with("&title=%5BDevice%5D%20DuoCast&model=DuoCast"));
+    }
+
+    #[test]
+    fn url_encoding_covers_reserved_and_non_ascii_text() {
+        assert_eq!(url_encode("A-Z a_z.~"), "A-Z%20a_z.~");
+        assert_eq!(url_encode("a&b=c?d#e/f"), "a%26b%3Dc%3Fd%23e%2Ff");
+        assert_eq!(url_encode("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn share_message_only_promises_what_happened() {
+        let path = r"C:\Users\me\castlight-probe-report.md";
+
+        let both = share_message(true, true, path);
+        assert!(both.starts_with("Your report is copied."));
+        assert!(both.contains("click the 'Probe report' box and press Ctrl+V, then submit"));
+        assert!(both.contains(path));
+
+        let no_browser = share_message(true, false, path);
+        assert!(no_browser.starts_with("Your report is copied."));
+        assert!(no_browser.contains(ISSUE_URL));
+        assert!(!no_browser.contains("In the browser"));
+
+        let no_copy = share_message(false, true, path);
+        assert!(no_copy.starts_with("Could not copy the report to the clipboard."));
+        assert!(no_copy.contains("'Probe report' box"));
+        assert!(no_copy.contains(path));
+
+        let nothing = share_message(false, false, path);
+        assert!(nothing.contains(path));
+        assert!(nothing.contains(ISSUE_URL));
     }
 }

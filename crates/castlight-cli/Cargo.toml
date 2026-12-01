@@ -13,3 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 castlight-core.workspace = true
+# Text-only clipboard support. The Windows backend is pure Rust, so it builds
+# on the GNU toolchain without MSVC.
+arboard = { version = "3", default-features = false }

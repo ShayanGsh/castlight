@@ -1,5 +1,6 @@
 //! `castlight` command-line tool.
 
+mod desktop;
 mod hardware;
 
 use castlight_core::{device, probe, Driver, HidApi, Lighting, Status, Support};
@@ -19,8 +20,9 @@ USAGE:
 Lighting only stays applied while `castlight set` keeps running.
 Without --seconds it runs until you press Ctrl+C.
 
-`castlight probe` is a guided test that writes castlight-probe-report.md,
-ready to paste into a device-support issue.";
+`castlight probe` is a guided test. It writes castlight-probe-report.md,
+copies the report to your clipboard, and can open the device-support form
+with the title and model already filled in.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -88,19 +90,31 @@ fn cmd_probe() -> Result<(), String> {
         return Ok(());
     };
     let markdown = report.to_markdown();
-    std::fs::write(probe::REPORT_FILE, &markdown)
-        .map_err(|e| format!("could not write {}: {e}", probe::REPORT_FILE))?;
+    let path = std::env::current_dir()
+        .map_err(|e| format!("could not find the current folder: {e}"))?
+        .join(probe::REPORT_FILE);
+    std::fs::write(&path, &markdown)
+        .map_err(|e| format!("could not write {}: {e}", path.display()))?;
 
     (|| -> io::Result<()> {
         writeln!(out)?;
         writeln!(out, "5. Report")?;
         writeln!(out)?;
-        writeln!(out, "   Saved to {}.", probe::REPORT_FILE)?;
+        writeln!(out, "   Saved to {}", path.display())?;
         writeln!(out)?;
         writeln!(out, "{markdown}")?;
-        writeln!(out, "{}", probe::OUTRO)?;
         out.flush()
     })()
+    .map_err(|e| e.to_string())?;
+
+    desktop::finish(
+        &mut desktop::SystemDesktop,
+        &mut input,
+        &mut out,
+        report.mic.model,
+        &markdown,
+        &path,
+    )
     .map_err(|e| e.to_string())
 }
 
