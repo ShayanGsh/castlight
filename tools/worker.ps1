@@ -21,6 +21,13 @@ $env:RUSTUP_HOME = 'D:\dev\rust\rustup'
 $env:CARGO_HOME = 'D:\dev\rust\cargo'
 $env:Path = "D:\dev\rust\cargo\bin;D:\dev\mingw64\bin;D:\dev\opencode;$env:Path"
 
+# Stay out of the way of games: fewer parallel compile jobs and below-normal
+# priority. Child processes inherit a below-normal priority class. Tool commands
+# run inside the shared `opencode serve` process, so lower that one too.
+$env:CARGO_BUILD_JOBS = '6'
+try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
+Get-Process opencode -ErrorAction SilentlyContinue | ForEach-Object { try { $_.PriorityClass = 'BelowNormal' } catch {} }
+
 $logDir = Join-Path $Root '.workers'
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $log = Join-Path $logDir "$Name.log"

@@ -70,6 +70,8 @@ pub struct StateDto {
     pub detail: String,
     pub model: Option<String>,
     pub model_name: Option<String>,
+    /// Whether Castlight may check for updates automatically.
+    pub check_updates: bool,
 }
 
 /// Everything the app keeps for its lifetime.
@@ -115,6 +117,7 @@ impl AppState {
             detail: inner.status.detail.clone(),
             model: inner.status.model.clone(),
             model_name: inner.status.model_name.clone(),
+            check_updates: inner.settings.check_updates,
         }
     }
 
@@ -135,10 +138,8 @@ impl AppState {
 
         let settings = {
             let mut inner = self.lock();
-            inner.settings = Settings {
-                top: lighting.top,
-                bottom: lighting.bottom,
-            };
+            inner.settings.top = lighting.top;
+            inner.settings.bottom = lighting.bottom;
             // While "Lights off" is checked the device stays dark; the new
             // levels are kept and restored when it is unchecked again.
             if !inner.lights_off {
@@ -169,6 +170,31 @@ impl AppState {
         if let Some(driver) = &inner.driver {
             driver.set(lighting);
         }
+    }
+
+    /// Whether the automatic update check is enabled.
+    pub fn check_updates_enabled(&self) -> bool {
+        self.lock().settings.check_updates
+    }
+
+    /// Remember the user's update preference and persist it.
+    pub fn set_check_updates(&self, enabled: bool) {
+        let settings = {
+            let mut inner = self.lock();
+            inner.settings.check_updates = enabled;
+            inner.settings
+        };
+        self.saver.schedule(settings);
+    }
+
+    /// Record when an update check last ran, for the settings JSON.
+    pub fn note_update_check(&self, epoch: u64) {
+        let settings = {
+            let mut inner = self.lock();
+            inner.settings.last_update_check = Some(epoch);
+            inner.settings
+        };
+        self.saver.schedule(settings);
     }
 
     /// Write settings that are still waiting for the debounce timer.

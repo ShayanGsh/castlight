@@ -5,6 +5,7 @@ mod commands;
 mod saver;
 mod settings;
 mod tray;
+mod updater;
 mod window;
 
 use castlight_core::{Driver, Lighting};
@@ -47,6 +48,9 @@ fn main() {
             let settings = Settings::load(&config_dir);
             app.manage(AppState::new(config_dir, settings));
 
+            let updater = updater::Updater::new();
+            app.manage(updater.clone());
+
             // The driver reports from its own thread, so send updates through
             // the app handle: store them for `get_state` and push an event.
             // Emitting on the handle reaches every window, including one built
@@ -79,6 +83,7 @@ fn main() {
             }
 
             tray::init(app)?;
+            updater::spawn_scheduler(app.handle().clone());
 
             // Nothing is created from the config, so an autostart launch stays
             // windowless and only a normal launch opens the settings window.
@@ -90,7 +95,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
-            commands::set_lighting
+            commands::set_lighting,
+            updater::get_update_status,
+            updater::check_for_updates,
+            updater::install_update,
+            updater::set_check_updates,
+            updater::get_app_version
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

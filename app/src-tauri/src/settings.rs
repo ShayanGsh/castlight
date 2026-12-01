@@ -14,17 +14,32 @@ pub const FILE_NAME: &str = "settings.json";
 /// Temporary file used to make saving atomic.
 const TEMP_FILE_NAME: &str = "settings.json.tmp";
 
-/// Persisted lighting levels, 0-100 per zone.
+/// Persisted lighting levels, 0-100 per zone, and update preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub top: u8,
     pub bottom: u8,
+    /// Whether Castlight may check GitHub for a newer release.
+    #[serde(default = "check_updates_default")]
+    pub check_updates: bool,
+    /// Unix timestamp of the last update check, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_check: Option<u64>,
+}
+
+fn check_updates_default() -> bool {
+    true
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { top: 15, bottom: 0 }
+        Settings {
+            top: 15,
+            bottom: 0,
+            check_updates: true,
+            last_update_check: None,
+        }
     }
 }
 
@@ -34,6 +49,7 @@ impl Settings {
         Settings {
             top: self.top.min(100),
             bottom: self.bottom.min(100),
+            ..self
         }
     }
 
@@ -127,17 +143,39 @@ mod tests {
     #[test]
     fn defaults_when_file_is_missing() {
         let dir = TempDir::new();
-        assert_eq!(Settings::load(dir.path()), Settings { top: 15, bottom: 0 });
+        assert_eq!(
+            Settings::load(dir.path()),
+            Settings {
+                top: 15,
+                bottom: 0,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn check_updates_defaults_on_for_old_files() {
+        let dir = TempDir::new();
+        fs::write(Settings::path(dir.path()), br#"{ "top": 10, "bottom": 5 }"#).unwrap();
+
+        let settings = Settings::load(dir.path());
+        assert!(settings.check_updates);
+        assert_eq!(settings.last_update_check, None);
     }
 
     #[test]
     fn round_trip() {
         let dir = TempDir::new();
-        let saved = Settings { top: 42, bottom: 7 };
+        let saved = Settings {
+            top: 42,
+            bottom: 7,
+            ..Settings::default()
+        };
         saved.save(dir.path()).unwrap();
 
         let json = fs::read_to_string(Settings::path(dir.path())).unwrap();
         assert!(json.contains("\"top\": 42"));
+        assert!(json.contains("\"check_updates\": true"));
 
         assert_eq!(Settings::load(dir.path()), saved);
     }
@@ -148,12 +186,14 @@ mod tests {
         Settings {
             top: 10,
             bottom: 20,
+            ..Settings::default()
         }
         .save(dir.path())
         .unwrap();
         Settings {
             top: 30,
             bottom: 40,
+            ..Settings::default()
         }
         .save(dir.path())
         .unwrap();
@@ -162,7 +202,8 @@ mod tests {
             Settings::load(dir.path()),
             Settings {
                 top: 30,
-                bottom: 40
+                bottom: 40,
+                ..Settings::default()
             }
         );
         assert!(!dir.path().join(TEMP_FILE_NAME).exists());
@@ -185,7 +226,8 @@ mod tests {
             Settings::load(dir.path()),
             Settings {
                 top: 100,
-                bottom: 0
+                bottom: 0,
+                ..Settings::default()
             }
         );
     }

@@ -189,7 +189,7 @@ fn run_quiet(env: &mut dyn Env, parsed: &ParsedArgs) -> i32 {
     let result = match parsed.mode {
         LaunchMode::Uninstall => run_uninstall(env, false, parsed.cleanup_dir.as_deref(), |_| {})
             .map_err(|e| QuietFailure::Failed(e.to_string())),
-        LaunchMode::Update => update_quiet(env),
+        LaunchMode::Update => update_quiet(env, parsed.relaunch),
         LaunchMode::Install => install_quiet(env).map_err(QuietFailure::Failed),
     };
     match result {
@@ -264,7 +264,7 @@ fn install_quiet(env: &mut dyn Env) -> Result<(), String> {
     Ok(())
 }
 
-fn update_quiet(env: &mut dyn Env) -> Result<(), QuietFailure> {
+fn update_quiet(env: &mut dyn Env, relaunch: bool) -> Result<(), QuietFailure> {
     if PAYLOAD.is_empty() {
         return Err(QuietFailure::Failed(
             "this build has no application payload".to_owned(),
@@ -308,7 +308,7 @@ fn update_quiet(env: &mut dyn Env) -> Result<(), QuietFailure> {
     )
     .map_err(|e| QuietFailure::Failed(e.to_string()))?;
 
-    if was_running {
+    if was_running || relaunch {
         let app = installed_app_path_with(env);
         log(&format!("restarting {} --minimized", app.display()));
         env.processes()

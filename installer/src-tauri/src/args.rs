@@ -6,6 +6,7 @@
 //! | `--uninstall` | uninstall window |
 //! | `--uninstall --quiet` | headless uninstall |
 //! | `--update --quiet` | headless update that keeps the current options |
+//! | `--update --quiet --relaunch` | headless update, then start the app |
 //! | `--cleanup-dir <dir>` | internal: directory the temp uninstaller must delete |
 //!
 //! A quiet update never downgrades: when the installed version is newer it
@@ -46,6 +47,8 @@ pub struct ParsedArgs {
     pub mode: LaunchMode,
     /// Run without a window and exit with a success/failure code.
     pub quiet: bool,
+    /// Start the installed app after a successful quiet update.
+    pub relaunch: bool,
     /// Temporary directory the uninstaller should delete after exiting.
     pub cleanup_dir: Option<PathBuf>,
 }
@@ -56,6 +59,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> ParsedArgs {
     let mut uninstall = false;
     let mut update = false;
     let mut quiet = false;
+    let mut relaunch = false;
     let mut cleanup_dir = None;
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -63,6 +67,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> ParsedArgs {
             Some("--uninstall") => uninstall = true,
             Some("--update") => update = true,
             Some("--quiet") => quiet = true,
+            Some("--relaunch") => relaunch = true,
             Some("--cleanup-dir") => cleanup_dir = args.next().map(PathBuf::from),
             _ => {}
         }
@@ -79,6 +84,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> ParsedArgs {
     ParsedArgs {
         mode,
         quiet,
+        relaunch,
         cleanup_dir,
     }
 }
@@ -115,6 +121,15 @@ mod tests {
         let parsed = parse_str(&["--update", "--quiet"]);
         assert_eq!(parsed.mode, LaunchMode::Update);
         assert!(parsed.quiet);
+        assert!(!parsed.relaunch);
+    }
+
+    #[test]
+    fn relaunch_is_kept_with_a_quiet_update() {
+        let parsed = parse_str(&["--update", "--quiet", "--relaunch"]);
+        assert_eq!(parsed.mode, LaunchMode::Update);
+        assert!(parsed.quiet);
+        assert!(parsed.relaunch);
     }
 
     #[test]

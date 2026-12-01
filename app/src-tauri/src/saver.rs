@@ -173,9 +173,20 @@ mod tests {
         let dir = TempDir::new("debounce");
         let saver = Saver::start(dir.path().to_path_buf());
 
-        saver.schedule(Settings { top: 42, bottom: 7 });
+        saver.schedule(Settings {
+            top: 42,
+            bottom: 7,
+            ..Settings::default()
+        });
 
-        assert_eq!(wait_for_file(dir.path()), Settings { top: 42, bottom: 7 });
+        assert_eq!(
+            wait_for_file(dir.path()),
+            Settings {
+                top: 42,
+                bottom: 7,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]
@@ -184,14 +195,25 @@ mod tests {
         let saver = Saver::start(dir.path().to_path_buf());
 
         for top in 1..=5 {
-            saver.schedule(Settings { top, bottom: top });
+            saver.schedule(Settings {
+                top,
+                bottom: top,
+                ..Settings::default()
+            });
             thread::sleep(Duration::from_millis(40));
         }
 
         // Less than DEBOUNCE since the last change, so nothing is on disk yet.
         assert!(!Settings::path(dir.path()).exists());
 
-        assert_eq!(wait_for_file(dir.path()), Settings { top: 5, bottom: 5 });
+        assert_eq!(
+            wait_for_file(dir.path()),
+            Settings {
+                top: 5,
+                bottom: 5,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]
@@ -199,10 +221,21 @@ mod tests {
         let dir = TempDir::new("flush");
         let saver = Saver::start(dir.path().to_path_buf());
 
-        saver.schedule(Settings { top: 9, bottom: 3 });
+        saver.schedule(Settings {
+            top: 9,
+            bottom: 3,
+            ..Settings::default()
+        });
         saver.flush();
 
-        assert_eq!(Settings::load(dir.path()), Settings { top: 9, bottom: 3 });
+        assert_eq!(
+            Settings::load(dir.path()),
+            Settings {
+                top: 9,
+                bottom: 3,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]
@@ -213,6 +246,7 @@ mod tests {
             saver.schedule(Settings {
                 top: 11,
                 bottom: 22,
+                ..Settings::default()
             });
         }
 
@@ -220,7 +254,8 @@ mod tests {
             Settings::load(dir.path()),
             Settings {
                 top: 11,
-                bottom: 22
+                bottom: 22,
+                ..Settings::default()
             }
         );
     }
