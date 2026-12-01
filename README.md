@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <img src="design/banner.png" alt="Castlight: control your HyperX mic's lights. No NGENUITY needed." width="100%">
 
@@ -6,10 +6,10 @@
 [![Downloads](https://img.shields.io/github/downloads/ShayanGsh/castlight/total?style=flat-square&color=ffb347)](https://github.com/ShayanGsh/castlight/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/ShayanGsh/castlight/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/ShayanGsh/castlight/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/ShayanGsh/castlight?style=flat-square)](LICENSE)
-![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2a2e38?style=flat-square&logo=windows)
+![Windows 11](https://img.shields.io/badge/Windows-11-2a2e38?style=flat-square&logo=windows)
 ![Built with Tauri and Rust](https://img.shields.io/badge/built%20with-Tauri%20%2B%20Rust-2a2e38?style=flat-square&logo=tauri)
 
-**[Download](https://github.com/ShayanGsh/castlight/releases/latest)** · [Features](#features) · [Why](#why-i-made-this) · [Supported mics](#supported-mics) · [Roadmap](#roadmap)
+**[Download](https://github.com/ShayanGsh/castlight/releases/latest)** Â· [Features](#features) Â· [Why](#why-i-made-this) Â· [Supported mics](#supported-mics) Â· [Roadmap](#roadmap)
 
 <br>
 
@@ -26,12 +26,12 @@ mics on the way.
 
 | | |
 | --- | --- |
-| 🎚️ **Per-zone brightness** | A slider for the top and bottom lights. The mic follows as you drag. |
-| 🌙 **Lights off** | One click in the tray turns everything off. Your levels are remembered. |
-| 🪶 **Stays out of the way** | Lives in the tray. Closing the window doesn't quit it. |
-| 🚀 **Start with Windows** | Starts hidden at login, so your lights are right from the start. |
-| 🔇 **Mute still works** | The mic's own mute light keeps working like it always did. |
-| ⌨️ **Command line too** | `castlight.exe` if you'd rather script it. |
+| ðŸŽšï¸ **Per-zone brightness** | A slider for the top and bottom lights. The mic follows as you drag. |
+| ðŸŒ™ **Lights off** | Turn everything off from the tray menu. Your levels are remembered. |
+| ðŸª¶ **Stays out of the way** | Lives in the tray. Closing the window doesn't quit it. |
+| ðŸš€ **Start with Windows** | Starts hidden when you log in and sets your lights right away. |
+| ðŸ”‡ **Mute still works** | The mic's own mute light keeps working like it always did. |
+| âŒ¨ï¸ **Command line too** | `castlight.exe` if you'd rather script it. |
 
 ## Why I made this
 
@@ -64,11 +64,14 @@ doing it.
 3. Windows may say **"Windows protected your PC"** because the installer isn't
    code-signed. Click **More info**, then **Run anyway**.
 
+Tested on Windows 11. Windows 10 should work too, but hasn't been tested yet.
+
 <details>
 <summary>Checking your download (optional)</summary>
 
-Every release is built by GitHub Actions straight from this repo and comes
-with a build attestation and a `SHA256SUMS.txt`. With the
+Every release is built by GitHub Actions straight from this repo. From
+version 0.2.0 on, each one also comes with a build attestation and a
+`SHA256SUMS.txt`. With the
 [GitHub CLI](https://cli.github.com/) you can confirm a file is exactly what
 CI built:
 
@@ -82,7 +85,7 @@ gh attestation verify <downloaded file> --repo ShayanGsh/castlight
 
 | Mic | Status |
 | --- | --- |
-| HyperX QuadCast 2 | ✅ Supported |
+| HyperX QuadCast 2 | âœ… Supported |
 | HyperX QuadCast S | Detected, needs testers |
 | HyperX QuadCast 2 S | Detected, needs testers |
 | HyperX DuoCast | Detected, needs testers |
@@ -94,18 +97,18 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 
 | Feature | Status |
 | --- | --- |
-| Per-zone brightness, tray, start with Windows | ✅ Done |
-| Command-line version | ✅ Done |
-| App preview that looks and lights up like your real mic | 🚧 In progress |
-| A new look for the app | 🚧 In progress |
-| Our own installer with a modern, animated setup | 🚧 In progress |
-| Free the window's memory when it's closed (about 170 MB today) | 📋 Next |
-| Automatic updates | 📋 Next |
+| Per-zone brightness, tray, start with Windows | âœ… Done |
+| Command-line version | âœ… Done |
+| App preview that looks and lights up like your real mic | âœ… Done, in the next release |
+| A new look for the app | âœ… Done, in the next release |
+| Low memory in the tray (about 7 MB with the window closed) | âœ… Done, in the next release |
+| Our own installer with a modern, animated setup | ðŸš§ In progress |
+| Automatic updates | ðŸ“‹ Next |
 | QuadCast S, QuadCast 2 S and DuoCast | Needs testers |
-| Effects: breathing, pulse, blink, adjustable wave | 📋 Planned |
-| Lights that react to your voice | 📋 Planned |
-| Presets you can switch from the tray | 📋 Planned |
-| Linux and macOS | 📋 Planned |
+| Effects: breathing, pulse, blink, adjustable wave | ðŸ“‹ Planned |
+| Lights that react to your voice | ðŸ“‹ Planned |
+| Presets you can switch from the tray | ðŸ“‹ Planned |
+| Linux and macOS | ðŸ“‹ Planned |
 | Color on the QuadCast 2 | Not possible, it only has brightness |
 | Firmware updates | Not planned, use NGENUITY Legacy for those |
 
@@ -122,7 +125,7 @@ The lights only hold while `castlight set` is running (see below for why).
 ## How it works
 
 The QuadCast 2 has no memory for lighting. It wants a fresh lighting frame
-about every 55 ms and falls back to its wave effect the moment they stop.
+about every 55 ms and falls back to its wave effect shortly after they stop.
 Castlight sends those frames from one tiny background thread.
 
 The lights are their own USB device (`03F0:09AF`), separate from the
