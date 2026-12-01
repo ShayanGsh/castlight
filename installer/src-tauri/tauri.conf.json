@@ -17,7 +17,7 @@
         "height": 380,
         "resizable": false,
         "decorations": false,
-        "shadow": true,
+        "shadow": false,
         "center": true,
         "backgroundColor": "#0f1116"
       }

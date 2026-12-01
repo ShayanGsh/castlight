@@ -221,8 +221,9 @@ fn step_percent(step: Step, uninstall: bool) -> u8 {
 
 /// Paints Windows' 1 px frameless-window border in the app's border colour.
 ///
-/// Without this DWM keeps a light line around the rounded window, which reads
-/// as the white frame the webview background used to show.
+/// This is only the thin DWM frame line around the rounded window. The thick
+/// white band around it came from the non-client inset that an undecorated
+/// window with a shadow reserves, which is why the window sets `shadow: false`.
 #[cfg(windows)]
 fn match_system_border(app: &tauri::AppHandle) {
     use std::ffi::c_void;
