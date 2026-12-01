@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Windows release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm -C app install --frozen-lockfile
+
+      - name: Build CLI
+        run: cargo build --release -p castlight-cli
+
+      - name: Build app and create draft release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          tagName: ${{ github.ref_name }}
+          releaseName: Castlight ${{ github.ref_name }}
+          releaseBody: |
+            Download the installer below to install Castlight.
+
+            Windows may warn that the installer is unsigned. Choose "More info",
+            then "Run anyway". Quit HyperX NGENUITY before running Castlight.
+          releaseDraft: true
+          prerelease: false
+          args: --bundles nsis
+
+      - name: Upload CLI to the release
+        run: gh release upload "${{ github.ref_name }}" "target/release/castlight.exe" --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
