@@ -1,3 +1,4 @@
+@import "../../design/tokens.css";
 @import "tailwindcss";
 
 /* Range slider: filled track in the accent colour, round thumb. */

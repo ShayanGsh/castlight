@@ -52,6 +52,7 @@ fn main() {
                     app.state::<AppState>().set_status(DeviceStatus {
                         connected: false,
                         detail: e.to_string(),
+                        model: None,
                     });
                 }
             }

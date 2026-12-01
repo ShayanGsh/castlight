@@ -3,11 +3,14 @@
 //! * [`protocol`]: packet layout.
 //! * [`device`]: opening the lighting interface and sending frames.
 //! * [`driver`]: background thread that streams frames continuously.
+//! * [`model`]: which microphone the device is.
 
 pub mod device;
 pub mod driver;
+pub mod model;
 pub mod protocol;
 
 pub use device::{DeviceInfo, Error, Light};
 pub use driver::{Driver, Lighting, Status};
 pub use hidapi::HidApi;
+pub use model::MicModel;

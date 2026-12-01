@@ -5,6 +5,7 @@
 //! after unplug or sleep, and lets the caller change brightness at any time.
 
 use crate::device::{Error, Light};
+use crate::model::MicModel;
 use crate::protocol::FRAME_INTERVAL_MS;
 use hidapi::HidApi;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -30,7 +31,7 @@ impl Lighting {
 /// Connection state reported to the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    Connected { path: String },
+    Connected { path: String, model: MicModel },
     Disconnected { reason: String },
 }
 
@@ -113,6 +114,7 @@ fn run<F: Fn(Status)>(
                 Ok(l) => {
                     report(Status::Connected {
                         path: l.path.clone(),
+                        model: l.model,
                     });
                     light = Some(l);
                 }

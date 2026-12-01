@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+  import MicPreview from "./lib/mics/MicPreview.svelte";
 
   type ZoneKey = "top" | "bottom";
 
@@ -10,11 +11,13 @@
     bottom: number;
     connected: boolean;
     detail: string;
+    model: string | null;
   }
 
   interface DeviceStatus {
     connected: boolean;
     detail: string;
+    model: string | null;
   }
 
   interface ZoneSpec {
@@ -36,6 +39,7 @@
   let remembered = $state<Record<ZoneKey, number>>({ top: 15, bottom: 15 });
   let connected = $state(false);
   let detail = $state("Starting…");
+  let model = $state<string | null>(null);
 
   // Leading + trailing throttle: the first change goes out at once, later ones
   // are coalesced so dragging never floods the backend.
@@ -85,10 +89,6 @@
     push();
   }
 
-  function glow(level: number): number {
-    return 0.08 + 0.92 * (level / 100);
-  }
-
   onMount(() => {
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
@@ -100,6 +100,7 @@
           gotStatus = true;
           connected = event.payload.connected;
           detail = event.payload.detail;
+          model = event.payload.model;
         });
         if (disposed) {
           unlisten();
@@ -116,6 +117,7 @@
         if (!gotStatus) {
           connected = state.connected;
           detail = state.detail;
+          model = state.model;
         }
       } catch (error: unknown) {
         detail = `Backend unavailable: ${String(error)}`;
@@ -141,69 +143,12 @@
   </header>
 
   <div class="flex flex-1 items-center justify-center">
-    <svg viewBox="0 0 160 190" class="h-44 w-auto" aria-hidden="true">
-      <defs>
-        <radialGradient id="glow-top" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#ff5a4d" stop-opacity="1" />
-          <stop offset="60%" stop-color="#ef2b20" stop-opacity="0.55" />
-          <stop offset="100%" stop-color="#b91c1c" stop-opacity="0" />
-        </radialGradient>
-        <radialGradient id="glow-bottom" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#ff5a4d" stop-opacity="1" />
-          <stop offset="60%" stop-color="#ef2b20" stop-opacity="0.55" />
-          <stop offset="100%" stop-color="#b91c1c" stop-opacity="0" />
-        </radialGradient>
-        <clipPath id="capsule">
-          <rect x="48" y="4" width="64" height="124" rx="32" />
-        </clipPath>
-      </defs>
-
-      <!-- stand -->
-      <path d="M80 128v34" stroke="#3f3f46" stroke-width="5" stroke-linecap="round" />
-      <rect x="54" y="164" width="52" height="9" rx="4.5" fill="#27272a" />
-
-      <!-- capsule body -->
-      <rect
-        x="48"
-        y="4"
-        width="64"
-        height="124"
-        rx="32"
-        fill="#131316"
-        stroke="#3f3f46"
-        stroke-width="1.5"
-      />
-      <rect
-        x="55"
-        y="11"
-        width="50"
-        height="110"
-        rx="25"
-        fill="none"
-        stroke="#232327"
-        stroke-width="1"
-      />
-
-      <!-- glows, clipped to the capsule -->
-      <g clip-path="url(#capsule)">
-        <ellipse
-          cx="80"
-          cy="34"
-          rx="48"
-          ry="42"
-          fill="url(#glow-top)"
-          style:opacity={glow(levels.top)}
-        />
-        <ellipse
-          cx="80"
-          cy="108"
-          rx="48"
-          ry="42"
-          fill="url(#glow-bottom)"
-          style:opacity={glow(levels.bottom)}
-        />
-      </g>
-    </svg>
+    <MicPreview
+      {model}
+      top={levels.top}
+      bottom={levels.bottom}
+      mode={connected ? "custom" : "idle"}
+    />
   </div>
 
   <div class="flex flex-col gap-3">

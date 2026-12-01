@@ -12,6 +12,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub struct DeviceStatus {
     pub connected: bool,
     pub detail: String,
+    /// Stable model id (e.g. `quadcast2`); `None` while disconnected.
+    pub model: Option<String>,
 }
 
 impl Default for DeviceStatus {
@@ -19,6 +21,7 @@ impl Default for DeviceStatus {
         DeviceStatus {
             connected: false,
             detail: "Starting…".into(),
+            model: None,
         }
     }
 }
@@ -26,13 +29,15 @@ impl Default for DeviceStatus {
 impl From<Status> for DeviceStatus {
     fn from(status: Status) -> Self {
         match status {
-            Status::Connected { path } => DeviceStatus {
+            Status::Connected { path, model } => DeviceStatus {
                 connected: true,
                 detail: path,
+                model: Some(model.id().to_owned()),
             },
             Status::Disconnected { reason } => DeviceStatus {
                 connected: false,
                 detail: reason,
+                model: None,
             },
         }
     }
@@ -45,6 +50,7 @@ pub struct StateDto {
     pub bottom: u8,
     pub connected: bool,
     pub detail: String,
+    pub model: Option<String>,
 }
 
 /// Everything the app keeps for its lifetime.
@@ -87,6 +93,7 @@ impl AppState {
             bottom: inner.settings.bottom,
             connected: inner.status.connected,
             detail: inner.status.detail.clone(),
+            model: inner.status.model.clone(),
         }
     }
 

@@ -1,5 +1,6 @@
 //! Opening the lighting device and sending frames.
 
+use crate::model::MicModel;
 use crate::protocol::{self, PACKET_SIZE};
 use hidapi::{HidApi, HidDevice};
 use std::fmt;
@@ -32,6 +33,7 @@ impl From<hidapi::HidError> for Error {
 pub struct DeviceInfo {
     pub path: String,
     pub interface: i32,
+    pub model: MicModel,
     pub product: Option<String>,
     pub serial: Option<String>,
 }
@@ -40,6 +42,7 @@ pub struct DeviceInfo {
 pub struct Light {
     dev: HidDevice,
     pub path: String,
+    pub model: MicModel,
 }
 
 impl Light {
@@ -55,8 +58,10 @@ impl Light {
             })
             .ok_or(Error::NotFound)?;
         let path = info.path().to_string_lossy().into_owned();
+        let model =
+            MicModel::from_ids(info.vendor_id(), info.product_id()).ok_or(Error::NotFound)?;
         let dev = info.open_device(api)?;
-        Ok(Light { dev, path })
+        Ok(Light { dev, path, model })
     }
 
     /// Send one frame (header + data).
@@ -81,11 +86,15 @@ pub fn list(api: &mut HidApi) -> Result<Vec<DeviceInfo>, Error> {
     Ok(api
         .device_list()
         .filter(|d| d.vendor_id() == protocol::VENDOR_ID && d.product_id() == protocol::PRODUCT_ID)
-        .map(|d| DeviceInfo {
-            path: d.path().to_string_lossy().into_owned(),
-            interface: d.interface_number(),
-            product: d.product_string().map(str::to_owned),
-            serial: d.serial_number().map(str::to_owned),
+        .filter_map(|d| {
+            let model = MicModel::from_ids(d.vendor_id(), d.product_id())?;
+            Some(DeviceInfo {
+                path: d.path().to_string_lossy().into_owned(),
+                interface: d.interface_number(),
+                model,
+                product: d.product_string().map(str::to_owned),
+                serial: d.serial_number().map(str::to_owned),
+            })
         })
         .collect())
 }

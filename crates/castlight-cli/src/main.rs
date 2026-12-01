@@ -43,9 +43,10 @@ fn cmd_list() -> Result<(), String> {
     }
     for d in devices {
         println!(
-            "interface {}  {}  serial={}  {}",
+            "interface {}  {} [{}]  serial={}  {}",
             d.interface,
             d.product.as_deref().unwrap_or("?"),
+            d.model.id(),
             d.serial.as_deref().unwrap_or("?"),
             d.path
         );
@@ -79,7 +80,9 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
     );
 
     let driver = Driver::start(lighting, |s| match s {
-        Status::Connected { path } => eprintln!("connected: {path}"),
+        Status::Connected { path, model } => {
+            eprintln!("connected: {} ({}) {path}", model.id(), model.name())
+        }
         Status::Disconnected { reason } => eprintln!("waiting for device: {reason}"),
     })
     .map_err(|e| e.to_string())?;
