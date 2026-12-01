@@ -908,14 +908,13 @@ mod tests {
     #[test]
     fn check_uses_the_injected_http_layer() {
         let pair = castlight_sign::generate_keypair();
-        let updater = Updater::with(
-            pair.public_key().to_owned(),
-            Arc::new(fake_release("0.2.0")),
-        );
+        let current = Version::parse(current_version()).unwrap();
+        let next = format!("{}.{}.0", current.major, current.minor + 1);
+        let updater = Updater::with(pair.public_key().to_owned(), Arc::new(fake_release(&next)));
         let status = updater.check(true, &|_| {});
 
         assert_eq!(status.state, UpdateState::Available);
-        assert_eq!(status.version.as_deref(), Some("0.2.0"));
+        assert_eq!(status.version.as_deref(), Some(next.as_str()));
         assert_eq!(status.notes.as_deref(), Some("A calmer night."));
         assert!(updater.status().error.is_none());
     }

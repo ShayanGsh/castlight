@@ -16,6 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check version
+        run: node tools/check-version.mjs
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Check formatting

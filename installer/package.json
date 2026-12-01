@@ -1,7 +1,7 @@
 {
   "name": "castlight-setup",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Castlight setup app",
   "type": "module",
   "scripts": {
