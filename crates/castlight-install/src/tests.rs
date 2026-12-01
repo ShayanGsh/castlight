@@ -17,8 +17,8 @@ use crate::env::{Env, Processes, Registry, Shortcuts};
 use crate::{
     autostart_command, desktop_shortcut_exists_with, install_with, installed_app_path_with,
     installed_setup_path_with, installed_version_with, relaunch_from_temp_for_uninstall_with,
-    start_with_windows_enabled_with, uninstall_with, InstallOptions, SpawnOutcome, Step,
-    WEBVIEW2_LOADER_NAME,
+    start_with_windows_enabled_with, uninstall_leftovers_with, uninstall_with, InstallOptions,
+    SpawnOutcome, Step, WEBVIEW2_LOADER_NAME,
 };
 
 // ---------------------------------------------------------------------------
@@ -117,11 +117,18 @@ struct MemoryRegistry {
     /// Keys whose writes are silently dropped, to simulate an entry that is
     /// removed after it was written.
     ignored_keys: BTreeSet<String>,
+    /// Keys whose deletes report success without removing anything, to
+    /// simulate a delete that does not take effect.
+    undeletable_keys: BTreeSet<String>,
 }
 
 impl MemoryRegistry {
     fn ignore_writes(&mut self, key: &str) {
         self.ignored_keys.insert(key.to_owned());
+    }
+
+    fn refuse_deletes(&mut self, key: &str) {
+        self.undeletable_keys.insert(key.to_owned());
     }
 
     fn create_key(&mut self, key: &str) {
@@ -193,6 +200,9 @@ impl Registry for MemoryRegistry {
     }
 
     fn delete_value(&mut self, key: &str, name: &str) -> crate::Result<()> {
+        if self.undeletable_keys.contains(key) {
+            return Ok(());
+        }
         if let Some(values) = self.keys.get_mut(key) {
             values.remove(name);
         }
@@ -200,6 +210,9 @@ impl Registry for MemoryRegistry {
     }
 
     fn delete_key(&mut self, key: &str) -> crate::Result<()> {
+        if self.undeletable_keys.contains(key) {
+            return Ok(());
+        }
         self.keys.remove(key);
         let prefix = format!("{key}\\");
         self.keys
@@ -860,6 +873,69 @@ fn uninstall_schedules_cleanup_of_the_temp_directory() {
     uninstall_with(&mut env, false, Some(&cleanup), |_| {}).unwrap();
 
     assert_eq!(env.processes.dir_deletes, vec![cleanup]);
+}
+
+#[test]
+fn uninstall_reports_no_leftover_registry_entries() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
+    env.registry.create_key(STARTUP_APPROVED_KEY);
+    env.registry
+        .set_bytes(STARTUP_APPROVED_KEY, RUN_VALUE, &STARTUP_APPROVED_ENABLED)
+        .unwrap();
+
+    assert_eq!(uninstall_leftovers_with(&mut env).unwrap().len(), 3);
+
+    uninstall_with(&mut env, false, None, |_| {}).unwrap();
+
+    assert_eq!(
+        uninstall_leftovers_with(&mut env).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn uninstall_fails_when_a_registry_entry_survives_the_delete() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
+    // The delete reports success but does nothing, like a delete that looks at
+    // the wrong key.
+    env.registry.refuse_deletes(UNINSTALL_KEY);
+
+    let error = uninstall_with(&mut env, false, None, |_| {}).unwrap_err();
+
+    match error {
+        crate::Error::Verification(message) => {
+            assert!(message.contains(UNINSTALL_KEY), "{message}");
+            assert!(
+                message.contains("still present after uninstall"),
+                "{message}"
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    // The rest of the uninstall still ran before the failure was reported.
+    assert!(!app_exe(&env).exists());
+    assert!(!start_menu_link(&env).exists());
+    let log = fs::read_to_string(env.temp.join("castlight-setup.log")).unwrap();
+    assert!(log.contains("still present after uninstall"), "{log}");
+}
+
+#[test]
+fn uninstall_fails_when_an_autostart_value_survives_the_delete() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
+    env.registry.refuse_deletes(RUN_KEY);
+
+    let error = uninstall_with(&mut env, false, None, |_| {}).unwrap_err();
+
+    match error {
+        crate::Error::Verification(message) => {
+            assert!(message.contains(RUN_KEY), "{message}");
+            assert!(message.contains(RUN_VALUE), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------

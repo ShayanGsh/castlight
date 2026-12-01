@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use castlight_install::{
     desktop_shortcut_exists_with, install_with, installed_app_path_with, installed_setup_path_with,
     installed_version_with, relaunch_from_temp_for_uninstall_with, start_with_windows_enabled_with,
-    uninstall_with, Env, InstallOptions, Processes, RealEnv, Registry, Shortcuts, APP_EXE_NAME,
+    uninstall_with, Env, InstallOptions, Processes, RealEnv, Registry, Shortcuts, Step,
+    APP_EXE_NAME,
 };
 
 use args::{LaunchMode, ParsedArgs};
@@ -186,7 +187,7 @@ fn build_env(test_root: Option<&Path>) -> Result<SetupEnv, String> {
 fn run_quiet(env: &mut dyn Env, parsed: &ParsedArgs) -> i32 {
     log(&format!("quiet mode: {:?}", parsed.mode));
     let result = match parsed.mode {
-        LaunchMode::Uninstall => uninstall_with(env, false, parsed.cleanup_dir.as_deref(), |_| {})
+        LaunchMode::Uninstall => run_uninstall(env, false, parsed.cleanup_dir.as_deref(), |_| {})
             .map_err(|e| QuietFailure::Failed(e.to_string())),
         LaunchMode::Update => update_quiet(env),
         LaunchMode::Install => install_quiet(env).map_err(QuietFailure::Failed),
@@ -200,6 +201,39 @@ fn run_quiet(env: &mut dyn Env, parsed: &ParsedArgs) -> i32 {
         Err(QuietFailure::Refused(reason)) => {
             log(&format!("refused: {reason}"));
             2
+        }
+    }
+}
+
+/// The one uninstall entry point, used by the headless `--quiet` mode and by
+/// the window's `uninstall` command.
+///
+/// Both paths therefore run the same engine call on the same [`Env`], and both
+/// leave the same trace: the engine logs every registry deletion and reads the
+/// entries back, and a failure is logged here before it is returned, so the
+/// error screen and `%TEMP%\castlight-setup.log` always agree.
+///
+/// `cleanup_dir` is the temporary uninstaller folder. It is `None` from the
+/// window, which stays open after uninstalling and schedules the deletion when
+/// it exits instead.
+pub(crate) fn run_uninstall(
+    env: &mut dyn Env,
+    remove_settings: bool,
+    cleanup_dir: Option<&Path>,
+    progress: impl FnMut(Step),
+) -> castlight_install::Result<()> {
+    log(&format!(
+        "uninstall: remove_settings={remove_settings}, cleanup_dir={}",
+        cleanup_dir.map_or("none".to_owned(), |dir| dir.display().to_string())
+    ));
+    match uninstall_with(env, remove_settings, cleanup_dir, progress) {
+        Ok(()) => {
+            log("uninstall finished");
+            Ok(())
+        }
+        Err(error) => {
+            log(&format!("uninstall failed: {error}"));
+            Err(error)
         }
     }
 }

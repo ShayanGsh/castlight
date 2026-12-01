@@ -31,15 +31,17 @@ const RELAUNCH_STARTUP_GRACE: Duration = Duration::from_secs(2);
 /// Diagnostic log written to the environment's temp folder.
 const LOG_FILE: &str = "castlight-setup.log";
 
-/// The `Run` value written by `tauri-plugin-autostart` / `auto-launch`.
-pub(crate) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub(crate) const RUN_VALUE: &str = "Castlight";
-pub(crate) const STARTUP_APPROVED_KEY: &str =
+/// The `Run` key written by `tauri-plugin-autostart` / `auto-launch`.
+pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Name of the autostart value the app and this setup both use.
+pub const RUN_VALUE: &str = "Castlight";
+/// The Task Manager override that belongs to the autostart value.
+pub const STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// `auto-launch` writes these bytes when the startup entry is enabled.
 pub(crate) const STARTUP_APPROVED_ENABLED: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-pub(crate) const UNINSTALL_KEY: &str =
-    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Castlight";
+/// The per-user "Apps & features" entry for Castlight.
+pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Castlight";
 
 const DISPLAY_NAME: &str = "Castlight";
 const PUBLISHER: &str = "Castlight contributors";
@@ -337,12 +339,18 @@ pub fn uninstall(remove_settings: bool, progress: impl FnMut(Step)) -> Result<()
 /// Removes the app and uninstaller files, shortcuts, the autostart value and
 /// the uninstall registry entry. The settings directory is only removed when
 /// `remove_settings` is true.
+///
+/// Every registry deletion is written to the setup log, and the entries are
+/// read back before the uninstall reports success: a delete that returned
+/// `Ok` without removing anything fails the uninstall instead of leaving an
+/// entry behind that nothing will ever clean up again.
 pub fn uninstall_with(
     env: &mut dyn Env,
     remove_settings: bool,
     cleanup_dir: Option<&Path>,
     mut progress: impl FnMut(Step),
 ) -> Result<()> {
+    log_step(env, "uninstalling Castlight");
     progress(Step::ClosingApp);
     if let Err(e) = env
         .processes()
@@ -356,14 +364,9 @@ pub fn uninstall_with(
     remove_file_if_exists(&desktop_link(env))?;
 
     progress(Step::UpdatingRegistry);
-    {
-        let registry = env.registry();
-        registry.delete_value(RUN_KEY, RUN_VALUE)?;
-        // `auto-launch` itself only removes the Run value, but leaving a stale
-        // Task Manager override behind would be untidy.
-        registry.delete_value(STARTUP_APPROVED_KEY, RUN_VALUE)?;
-        registry.delete_key(UNINSTALL_KEY)?;
-    }
+    // Keep going when a deletion fails: the remaining steps still make the
+    // machine cleaner, and the failure is reported once they are done.
+    let registry_error = delete_registry_entries(env).err();
 
     progress(Step::RemovingFiles);
     remove_file_if_exists(&app_exe(env))?;
@@ -403,8 +406,97 @@ pub fn uninstall_with(
         env.processes().schedule_dir_delete(dir)?;
     }
 
+    // Report the registry failure only now, so the rest of the uninstall has
+    // already been done, and confirm the entries are really gone instead of
+    // trusting the delete calls.
+    if let Some(error) = registry_error {
+        log_step(env, &format!("registry cleanup failed: {error}"));
+        return Err(error);
+    }
+    verify_registry_removed(env)?;
+
+    log_step(env, "uninstall finished");
     progress(Step::Done);
     Ok(())
+}
+
+/// Deletes the uninstall entry and both autostart values, logging each one.
+///
+/// Returns the first deletion error; the caller decides whether to keep going.
+fn delete_registry_entries(env: &mut dyn Env) -> Result<()> {
+    let mut failure: Option<Error> = None;
+
+    for (key, name) in [(RUN_KEY, RUN_VALUE), (STARTUP_APPROVED_KEY, RUN_VALUE)] {
+        let result = env.registry().delete_value(key, name);
+        match result {
+            Ok(()) => log_step(env, &format!("deleted registry value {key}\\{name}")),
+            Err(error) => {
+                log_step(
+                    env,
+                    &format!("could not delete registry value {key}\\{name}: {error}"),
+                );
+                failure.get_or_insert(error);
+            }
+        }
+    }
+
+    // `auto-launch` itself only removes the Run value; the Task Manager
+    // override above is removed for tidiness. The uninstall entry is the one
+    // that must go, so it is deleted last and logged on its own line.
+    let result = env.registry().delete_key(UNINSTALL_KEY);
+    match result {
+        Ok(()) => log_step(env, &format!("deleted registry key {UNINSTALL_KEY}")),
+        Err(error) => {
+            log_step(
+                env,
+                &format!("could not delete registry key {UNINSTALL_KEY}: {error}"),
+            );
+            failure.get_or_insert(error);
+        }
+    }
+
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Reads the uninstall entry and both autostart values back.
+fn verify_registry_removed(env: &mut dyn Env) -> Result<()> {
+    let leftovers = uninstall_leftovers_with(env)?;
+    if leftovers.is_empty() {
+        log_step(env, "registry cleanup verified");
+        return Ok(());
+    }
+    let message = format!(
+        "these registry entries are still present after uninstall: {}",
+        leftovers.join(", ")
+    );
+    log_step(env, &message);
+    Err(Error::Verification(message))
+}
+
+/// Returns the registry entries an uninstall must remove that are still there.
+///
+/// Each entry is described for a message, for example
+/// `value Software\...\Run\Castlight`. The list is empty when the uninstall
+/// entry and both autostart values are gone.
+pub fn uninstall_leftovers_with(env: &mut dyn Env) -> Result<Vec<String>> {
+    let registry = env.registry();
+    let mut leftovers = Vec::new();
+    if registry.key_exists(UNINSTALL_KEY)? {
+        leftovers.push(format!("key {UNINSTALL_KEY}"));
+    }
+    if registry.get_string(RUN_KEY, RUN_VALUE)?.is_some() {
+        leftovers.push(format!("value {RUN_KEY}\\{RUN_VALUE}"));
+    }
+    if registry
+        .get_bytes(STARTUP_APPROVED_KEY, RUN_VALUE)?
+        .is_some()
+    {
+        leftovers.push(format!("value {STARTUP_APPROVED_KEY}\\{RUN_VALUE}"));
+    }
+    Ok(leftovers)
 }
 
 /// Returns the installed version from the uninstall registry entry.

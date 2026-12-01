@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use castlight_install::{
-    install_with, installed_app_path_with, installed_version_with, uninstall_with, Env,
-    InstallOptions, Step, APP_EXE_NAME,
+    install_with, installed_app_path_with, installed_version_with, Env, InstallOptions, Step,
+    APP_EXE_NAME,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -131,6 +131,10 @@ pub async fn install(
 }
 
 /// Uninstalls Castlight, emitting the same `progress` events as `install`.
+///
+/// Goes through [`crate::run_uninstall`], the same call the headless
+/// `--uninstall --quiet` mode uses, so both paths run the same engine steps on
+/// the same [`Env`] (including the registry cleanup and its read-back).
 #[tauri::command]
 pub async fn uninstall(
     app: AppHandle,
@@ -141,10 +145,8 @@ pub async fn uninstall(
     let env: &mut dyn Env = &mut **guard;
     // The window stays open on the "finished" screen, so leave the temp
     // uninstaller cleanup to the exit handler (see `schedule_cleanup`).
-    uninstall_with(env, remove_settings, None, progress_to(&app, true))
-        .map_err(|e| e.to_string())?;
-    log("uninstall finished");
-    Ok(())
+    crate::run_uninstall(env, remove_settings, None, progress_to(&app, true))
+        .map_err(|e| e.to_string())
 }
 
 /// Starts the installed app and closes the setup window.
@@ -322,5 +324,110 @@ mod tests {
             last = percent;
         }
         assert_eq!(last, 100);
+    }
+
+    // -----------------------------------------------------------------------
+    // The window's uninstall path
+    // -----------------------------------------------------------------------
+
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{env as std_env, fs};
+
+    use castlight_install::{
+        install_with, installed_version_with, start_with_windows_enabled_with,
+        uninstall_leftovers_with, Env, InstallOptions, RUN_KEY, RUN_VALUE, STARTUP_APPROVED_KEY,
+        UNINSTALL_KEY,
+    };
+
+    use crate::test_env::TestEnv;
+
+    /// Sandbox root for one test, removed when the test finishes.
+    struct TestRoot(PathBuf);
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
+
+    fn test_root() -> TestRoot {
+        let root = PathBuf::from(std_env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/castlight-setup-tests")
+            .join(format!(
+                "{}-{}",
+                std::process::id(),
+                NEXT_TEST.fetch_add(1, Ordering::Relaxed)
+            ));
+        let _ = fs::remove_dir_all(&root);
+        TestRoot(root)
+    }
+
+    /// Drives the same function the window's `uninstall` command calls (not
+    /// the `--quiet` path) and checks all three registry entries are gone.
+    #[test]
+    fn windowed_uninstall_removes_every_registry_entry() {
+        let root = test_root();
+        let mut env = TestEnv::new(root.0.clone()).unwrap();
+
+        // An installed Castlight with autostart on, plus the Task Manager
+        // override that Windows keeps next to the Run value.
+        env.registry()
+            .set_bytes(
+                STARTUP_APPROVED_KEY,
+                RUN_VALUE,
+                &[0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            )
+            .unwrap();
+        install_with(
+            &mut env,
+            b"app-payload",
+            None,
+            "1.2.3",
+            &InstallOptions {
+                start_with_windows: true,
+                desktop_shortcut: true,
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        assert!(env.registry().key_exists(UNINSTALL_KEY).unwrap());
+        assert!(env
+            .registry()
+            .get_string(RUN_KEY, RUN_VALUE)
+            .unwrap()
+            .is_some());
+        assert!(env
+            .registry()
+            .get_bytes(STARTUP_APPROVED_KEY, RUN_VALUE)
+            .unwrap()
+            .is_some());
+
+        let mut steps = Vec::new();
+        crate::run_uninstall(&mut env, false, None, |step| steps.push(step)).unwrap();
+
+        assert!(steps.contains(&Step::UpdatingRegistry));
+        assert_eq!(steps.last(), Some(&Step::Done));
+
+        assert!(!env.registry().key_exists(UNINSTALL_KEY).unwrap());
+        assert_eq!(env.registry().get_string(RUN_KEY, RUN_VALUE).unwrap(), None);
+        assert_eq!(
+            env.registry()
+                .get_bytes(STARTUP_APPROVED_KEY, RUN_VALUE)
+                .unwrap(),
+            None
+        );
+        assert!(uninstall_leftovers_with(&mut env).unwrap().is_empty());
+        assert_eq!(installed_version_with(&mut env), None);
+        assert!(!start_with_windows_enabled_with(&mut env));
+
+        // The same run leaves the deletions and the read-back in the log.
+        let log = fs::read_to_string(env.temp_dir().join("castlight-setup.log")).unwrap();
+        assert!(log.contains(&format!("deleted registry key {UNINSTALL_KEY}")));
+        assert!(log.contains("registry cleanup verified"));
+        assert!(log.contains("uninstall finished"));
     }
 }
