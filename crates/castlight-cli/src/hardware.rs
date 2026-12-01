@@ -62,7 +62,6 @@ impl Hardware for HidHardware {
             product_id: mic.product_id,
             model: mic.model,
             product: devices.iter().find_map(|d| d.product.clone()),
-            serial: devices.iter().find_map(|d| d.serial.clone()),
             interfaces,
         })
     }

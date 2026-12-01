@@ -8,7 +8,6 @@
 
 use crate::device::DeviceInfo;
 use crate::model::{MicModel, Support};
-use crate::protocol::{BOTTOM_OFFSET, TOP_OFFSET};
 use std::fmt;
 use std::io::{self, BufRead, Write};
 use std::time::Duration;
@@ -35,33 +34,44 @@ pub struct LightTest {
     pub slots: &'static [(usize, [u8; 3])],
 }
 
-/// The tests we run on models that use the classic protocol. Slot 0 is the
-/// bottom zone, slot 4 the top zone, matching [`crate::protocol`].
+/// Data report offset of the first slot we test (slot 1).
+const SLOT1_OFFSET: usize = 0;
+/// Data report offset of the second slot we test (slot 2).
+const SLOT2_OFFSET: usize = 4;
+
+/// The tests we run on models that use the classic protocol.
+///
+/// Slots are named by their position in the lighting command, not by the part
+/// of the mic they light: for most models we do not know which is the top or
+/// bottom zone, so the labels stay neutral.
 pub const LIGHT_TESTS: &[LightTest] = &[
     LightTest {
-        label: "bottom red, top off",
-        slots: &[(BOTTOM_OFFSET, [255, 0, 0]), (TOP_OFFSET, [0, 0, 0])],
+        label: "slot 1 red, slot 2 off",
+        slots: &[(SLOT1_OFFSET, [255, 0, 0]), (SLOT2_OFFSET, [0, 0, 0])],
     },
     LightTest {
-        label: "top red, bottom off",
-        slots: &[(BOTTOM_OFFSET, [0, 0, 0]), (TOP_OFFSET, [255, 0, 0])],
+        label: "slot 1 off, slot 2 red",
+        slots: &[(SLOT1_OFFSET, [0, 0, 0]), (SLOT2_OFFSET, [255, 0, 0])],
     },
     LightTest {
-        label: "both green",
-        slots: &[(BOTTOM_OFFSET, [0, 255, 0]), (TOP_OFFSET, [0, 255, 0])],
+        label: "both slots green",
+        slots: &[(SLOT1_OFFSET, [0, 255, 0]), (SLOT2_OFFSET, [0, 255, 0])],
     },
     LightTest {
-        label: "both blue",
-        slots: &[(BOTTOM_OFFSET, [0, 0, 255]), (TOP_OFFSET, [0, 0, 255])],
+        label: "both slots blue",
+        slots: &[(SLOT1_OFFSET, [0, 0, 255]), (SLOT2_OFFSET, [0, 0, 255])],
     },
     LightTest {
-        label: "both white at 25%",
+        label: "both slots white at 25%",
         // 25% of 255, rounded.
-        slots: &[(BOTTOM_OFFSET, [64, 64, 64]), (TOP_OFFSET, [64, 64, 64])],
+        slots: &[(SLOT1_OFFSET, [64, 64, 64]), (SLOT2_OFFSET, [64, 64, 64])],
     },
 ];
 
 /// A recognised microphone, one entry per physical device.
+///
+/// The serial number is used only to tell identical devices apart while
+/// detecting them; it is deliberately never written to the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedMic {
     pub vendor_id: u16,
@@ -97,13 +107,15 @@ pub struct InterfaceInfo {
 }
 
 /// Everything the report says about the device itself.
+///
+/// It intentionally holds no serial numbers or device paths: reports are
+/// pasted into public issues.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceDetails {
     pub vendor_id: u16,
     pub product_id: u16,
     pub model: MicModel,
     pub product: Option<String>,
-    pub serial: Option<String>,
     pub interfaces: Vec<InterfaceInfo>,
 }
 
@@ -160,6 +172,12 @@ impl Report {
             self.castlight_version
         ));
         s.push_str(&format!("- Windows version: {}\n", self.platform));
+        if self.mic.model == MicModel::QuadCast2 {
+            s.push_str("\n## Known so far\n\n");
+            s.push_str(
+                "- QuadCast 2: slot 1 = bottom, slot 2 = top; brightness comes from the red value only.\n",
+            );
+        }
         s.push_str("\n## Microphone\n\n");
         s.push_str(&format!(
             "- Model: {} ({})\n",
@@ -173,10 +191,6 @@ impl Report {
         s.push_str(&format!(
             "- Product string: {}\n",
             or_none(self.mic.product.as_deref())
-        ));
-        s.push_str(&format!(
-            "- Serial: {}\n",
-            or_none(self.mic.serial.as_deref())
         ));
 
         s.push_str("\n### HID interfaces\n");
@@ -411,6 +425,15 @@ where
     } else {
         writeln!(
             out,
+            "   Castlight does not know which slot lights which part of your"
+        )?;
+        writeln!(
+            out,
+            "   mic yet, so just watch what changes on the microphone itself."
+        )?;
+        writeln!(out)?;
+        writeln!(
+            out,
             "   Castlight will now send lighting commands to your mic. This"
         )?;
         writeln!(out, "   is the same kind of command NGENUITY sends.")?;
@@ -633,7 +656,6 @@ mod tests {
             product_id: 0x171F,
             model,
             product: Some("HyperX QuadCast S".to_string()),
-            serial: Some("ABC123".to_string()),
             interfaces: vec![
                 InterfaceInfo {
                     interface: 0,
@@ -784,11 +806,67 @@ mod tests {
         assert!(md.contains("USB ID: 0951:171F"));
         assert!(md.contains("#### Interface 0"));
         assert!(md.contains("06 00 FF 09 01"));
-        assert!(md.contains("| 1 | bottom red, top off | a) only the top lit |"));
-        assert!(md.contains("| 2 | top red, bottom off | b) only the bottom lit |"));
-        assert!(md.contains("| 3 | both green | c) both lit |"));
-        assert!(md.contains("| 4 | both blue | d) nothing changed / still the wave |"));
-        assert!(md.contains("| 5 | both white at 25% | e) something else: strobing red |"));
+        assert!(md.contains("| 1 | slot 1 red, slot 2 off | a) only the top lit |"));
+        assert!(md.contains("| 2 | slot 1 off, slot 2 red | b) only the bottom lit |"));
+        assert!(md.contains("| 3 | both slots green | c) both lit |"));
+        assert!(md.contains("| 4 | both slots blue | d) nothing changed / still the wave |"));
+        assert!(md.contains("| 5 | both slots white at 25% | e) something else: strobing red |"));
+        assert!(screen.contains("Test 1 of 5: slot 1 red, slot 2 off"));
+        assert!(!screen.contains("bottom red, top off"));
+    }
+
+    #[test]
+    fn report_never_contains_the_serial_number() {
+        let mut mic = quadcast_s();
+        mic.serial = Some("SN-LEAK-1234".to_string());
+        let report = Report {
+            castlight_version: "0.1.0".to_string(),
+            platform: "Windows".to_string(),
+            mic,
+            details: details(MicModel::QuadCastS),
+            tests: vec![(LIGHT_TESTS[0], TestResult::Answered(Answer::Both))],
+            notes: Vec::new(),
+        };
+        let md = report.to_markdown();
+        assert!(!md.contains("SN-LEAK-1234"), "the serial must not leak");
+        assert!(
+            !md.to_ascii_lowercase().contains("serial"),
+            "the report should not even have a serial field"
+        );
+    }
+
+    #[test]
+    fn quadcast_2_report_says_what_is_known_so_far() {
+        let mic = DetectedMic {
+            vendor_id: 0x03F0,
+            product_id: 0x09AF,
+            model: MicModel::QuadCast2,
+            product: Some("HyperX QuadCast 2".to_string()),
+            serial: Some("ZZZ".to_string()),
+        };
+        let report = Report {
+            castlight_version: "0.1.0".to_string(),
+            platform: "Windows".to_string(),
+            mic,
+            details: details(MicModel::QuadCast2),
+            tests: Vec::new(),
+            notes: Vec::new(),
+        };
+        let md = report.to_markdown();
+        assert!(md.contains("## Known so far"));
+        assert!(md.contains(
+            "QuadCast 2: slot 1 = bottom, slot 2 = top; brightness comes from the red value only."
+        ));
+
+        let other = Report {
+            castlight_version: "0.1.0".to_string(),
+            platform: "Windows".to_string(),
+            mic: quadcast_s(),
+            details: details(MicModel::QuadCastS),
+            tests: Vec::new(),
+            notes: Vec::new(),
+        };
+        assert!(!other.to_markdown().contains("Known so far"));
     }
 
     #[test]
@@ -871,7 +949,9 @@ mod tests {
         assert!(matches!(report.tests[1].1, TestResult::Failed(_)));
         assert!(screen.contains("Stopped: could not send frames"));
         let md = report.to_markdown();
-        assert!(md.contains("| 2 | top red, bottom off | could not run: could not send frames |"));
+        assert!(
+            md.contains("| 2 | slot 1 off, slot 2 red | could not run: could not send frames |")
+        );
         assert!(md.contains("## Notes"));
     }
 
