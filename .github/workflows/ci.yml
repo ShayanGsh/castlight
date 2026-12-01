@@ -29,13 +29,20 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
+          cache-dependency-path: |
+            app/pnpm-lock.yaml
+            installer/pnpm-lock.yaml
 
       - name: Install frontend dependencies
-        run: pnpm -C app install --frozen-lockfile
+        run: |
+          pnpm -C app install --frozen-lockfile
+          pnpm -C installer install --frozen-lockfile
 
       - name: Build frontend
         run: pnpm -C app build
+
+      - name: Build installer frontend
+        run: pnpm -C installer build
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

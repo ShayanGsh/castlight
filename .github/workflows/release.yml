@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,7 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: Swatinem/rust-cache@v2
+      # windows-latest defaults to the MSVC toolchain, which links
+      # WebView2Loader statically; the setup's build.rs embeds the loader only
+      # when one happens to sit next to the payload.
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
 
       - uses: pnpm/action-setup@v4
         with:
@@ -27,43 +32,98 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
+          cache-dependency-path: |
+            app/pnpm-lock.yaml
+            installer/pnpm-lock.yaml
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Install frontend dependencies
-        run: pnpm -C app install --frozen-lockfile
+        run: |
+          pnpm -C app install --frozen-lockfile
+          pnpm -C installer install --frozen-lockfile
+
+      - name: Build app
+        run: pnpm -C app exec tauri build --no-bundle
 
       - name: Build CLI
         run: cargo build --release -p castlight-cli
 
-      - name: Build app and create draft release
-        uses: tauri-apps/tauri-action@v1
+      - name: Build setup with the app embedded
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: app
-          tagName: ${{ github.ref_name }}
-          releaseName: Castlight ${{ github.ref_name }}
-          releaseBody: |
-            Download the installer below to install Castlight.
+          CASTLIGHT_PAYLOAD: ${{ github.workspace }}/target/release/castlight-app.exe
+        run: pnpm -C installer exec tauri build --no-bundle
 
-            Windows may warn that the installer is unsigned. Choose "More info",
-            then "Run anyway". Quit HyperX NGENUITY before running Castlight.
-          releaseDraft: true
-          prerelease: false
-          args: --bundles nsis
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(sed -n '/^\[workspace\.package\]/,/^\[/p' Cargo.toml \
+              | grep -m1 '^version[[:space:]]*=' \
+              | cut -d'"' -f2)
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::could not determine the release version"
+            exit 1
+          fi
+          echo "Version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Upload CLI to the release
-        run: gh release upload "${{ github.ref_name }}" "target/release/castlight.exe" --clobber
+      - name: Smoke test setup (sandboxed)
+        shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CASTLIGHT_SETUP_TEST_ROOT: ${{ runner.temp }}/setup-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:GITHUB_WORKSPACE 'target\release\castlight-setup.exe'
+          $root = $env:CASTLIGHT_SETUP_TEST_ROOT
+          $log = Join-Path $root 'setup.log'
+          if (Test-Path $root) { Remove-Item -Recurse -Force $root }
 
-      - name: Download release assets
+          $update = Start-Process -FilePath $setup -ArgumentList '--update', '--quiet' -Wait -PassThru -NoNewWindow
+          if ($update.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "setup --update --quiet failed with exit code $($update.ExitCode)"
+          }
+
+          $app = Join-Path $root 'LocalAppData\Programs\Castlight\castlight-app.exe'
+          if (-not (Test-Path $app)) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "the setup did not install castlight-app.exe under the test root"
+          }
+          Write-Host "installed $app"
+
+          $uninstall = Start-Process -FilePath $setup -ArgumentList '--uninstall', '--quiet' -Wait -PassThru -NoNewWindow
+          if ($uninstall.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "setup --uninstall --quiet failed with exit code $($uninstall.ExitCode)"
+          }
+          if (Test-Path $app) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "uninstall left castlight-app.exe behind"
+          }
+          Write-Host 'sandboxed install and uninstall passed'
+
+      - name: Smoke test CLI
+        shell: pwsh
+        run: |
+          & target/release/castlight.exe --help
+          if ($LASTEXITCODE -ne 0) {
+            throw "castlight.exe --help failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Stage release files
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          rm -rf release-assets
           mkdir -p release-assets
-          gh release download "${{ github.ref_name }}" --dir release-assets --clobber
+          cp target/release/castlight-setup.exe "release-assets/Castlight-Setup-$VERSION.exe"
+          cp target/release/castlight.exe "release-assets/castlight-$VERSION.exe"
           ls -l release-assets
 
       - name: Create SHA256SUMS.txt
@@ -88,8 +148,56 @@ jobs:
             release-assets/*
             SHA256SUMS.txt
 
-      - name: Upload SHA256SUMS.txt to the release
+      - name: Extract release notes
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! awk -v ver="$VERSION" '
+            /^## / {
+              if (found) exit
+              section = $0
+              sub(/^##[[:space:]]+/, "", section)
+              sub(/[[:space:](].*$/, "", section)
+              if (section == ver) { found = 1; next }
+            }
+            found { print }
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md > release-notes.md; then
+            echo "::error::CHANGELOG.md has no '## $VERSION' section"
+            exit 1
+          fi
+          if [ ! -s release-notes.md ]; then
+            echo "::error::the '## $VERSION' section of CHANGELOG.md is empty"
+            exit 1
+          fi
+          cat release-notes.md
+
+      - name: Create draft release
+        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" SHA256SUMS.txt --clobber
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --draft \
+            --title "Castlight ${{ steps.version.outputs.version }}" \
+            --notes-file release-notes.md
+
+      - name: Upload release assets
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" release-assets/*.exe SHA256SUMS.txt --clobber
+
+      - name: Upload dry-run artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: castlight-${{ steps.version.outputs.version }}
+          path: |
+            release-assets/*.exe
+            SHA256SUMS.txt
+          if-no-files-found: error
