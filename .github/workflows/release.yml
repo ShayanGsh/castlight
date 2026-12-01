@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -54,3 +56,40 @@ jobs:
         run: gh release upload "${{ github.ref_name }}" "target/release/castlight.exe" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-assets
+          gh release download "${{ github.ref_name }}" --dir release-assets --clobber
+          ls -l release-assets
+
+      - name: Create SHA256SUMS.txt
+        shell: bash
+        working-directory: release-assets
+        run: |
+          shopt -s nullglob
+          files=(*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No release assets found to checksum"
+            exit 1
+          fi
+          # sha256sum from Git for Windows writes "hash *name"; normalise to the
+          # standard "hash  name" form used by sha256sum on Unix.
+          sha256sum -- "${files[@]}" | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' > ../SHA256SUMS.txt
+          cat ../SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            release-assets/*
+            SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" SHA256SUMS.txt --clobber
