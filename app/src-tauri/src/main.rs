@@ -25,6 +25,7 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![MINIMIZED_ARG]),
         ))
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             let settings = Settings::load(&config_dir);
@@ -51,8 +52,10 @@ fn main() {
                     eprintln!("driver: could not start: {e}");
                     app.state::<AppState>().set_status(DeviceStatus {
                         connected: false,
+                        supported: false,
                         detail: e.to_string(),
                         model: None,
+                        model_name: None,
                     });
                 }
             }

@@ -10,7 +10,7 @@ pub mod driver;
 pub mod model;
 pub mod protocol;
 
-pub use device::{DeviceInfo, Error, Light};
+pub use device::{DeviceInfo, Error, Found, Light};
 pub use driver::{Driver, Lighting, Status};
 pub use hidapi::HidApi;
-pub use model::MicModel;
+pub use model::{MicModel, Support};

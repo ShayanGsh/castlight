@@ -7,13 +7,22 @@
   interface Props {
     /** Stable model id from the backend, e.g. `quadcast2`. */
     model: string | null;
+    /** Display name for a model whose drawing does not exist yet. */
+    modelName?: string | null;
     top?: number;
     bottom?: number;
     mode?: Mode;
     finish?: Finish;
   }
 
-  let { model, top = 0, bottom = 0, mode = "custom", finish = "black" }: Props = $props();
+  let {
+    model,
+    modelName = null,
+    top = 0,
+    bottom = 0,
+    mode = "custom",
+    finish = "black",
+  }: Props = $props();
 
   let known = $derived(model === "quadcast2");
 </script>
@@ -27,7 +36,7 @@
     <div class="mic-stage mic-unknown">
       <QuadCast2 top={0} bottom={0} mode="custom" {finish} />
     </div>
-    <p class="mic-note">No mic connected</p>
+    <p class="mic-note">{modelName ?? "No mic connected"}</p>
   {/if}
 </div>
 

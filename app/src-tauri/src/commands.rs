@@ -11,17 +11,23 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceStatus {
     pub connected: bool,
+    /// Whether Castlight can drive the detected model.
+    pub supported: bool,
     pub detail: String,
-    /// Stable model id (e.g. `quadcast2`); `None` while disconnected.
+    /// Stable model id (e.g. `quadcast2`); `None` while no mic is detected.
     pub model: Option<String>,
+    /// Human-readable model name, for the app's title and preview.
+    pub model_name: Option<String>,
 }
 
 impl Default for DeviceStatus {
     fn default() -> Self {
         DeviceStatus {
             connected: false,
+            supported: false,
             detail: "Starting…".into(),
             model: None,
+            model_name: None,
         }
     }
 }
@@ -31,13 +37,24 @@ impl From<Status> for DeviceStatus {
         match status {
             Status::Connected { path, model } => DeviceStatus {
                 connected: true,
+                supported: true,
                 detail: path,
                 model: Some(model.id().to_owned()),
+                model_name: Some(model.name().to_owned()),
+            },
+            Status::Unsupported { model } => DeviceStatus {
+                connected: false,
+                supported: false,
+                detail: format!("{} is not supported yet", model.name()),
+                model: Some(model.id().to_owned()),
+                model_name: Some(model.name().to_owned()),
             },
             Status::Disconnected { reason } => DeviceStatus {
                 connected: false,
+                supported: false,
                 detail: reason,
                 model: None,
+                model_name: None,
             },
         }
     }
@@ -49,8 +66,10 @@ pub struct StateDto {
     pub top: u8,
     pub bottom: u8,
     pub connected: bool,
+    pub supported: bool,
     pub detail: String,
     pub model: Option<String>,
+    pub model_name: Option<String>,
 }
 
 /// Everything the app keeps for its lifetime.
@@ -92,8 +111,10 @@ impl AppState {
             top: inner.settings.top,
             bottom: inner.settings.bottom,
             connected: inner.status.connected,
+            supported: inner.status.supported,
             detail: inner.status.detail.clone(),
             model: inner.status.model.clone(),
+            model_name: inner.status.model_name.clone(),
         }
     }
 

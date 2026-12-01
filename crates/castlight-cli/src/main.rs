@@ -1,6 +1,6 @@
 //! `castlight` command-line tool.
 
-use castlight_core::{device, Driver, HidApi, Lighting, Status};
+use castlight_core::{device, Driver, HidApi, Lighting, Status, Support};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -39,12 +39,18 @@ fn cmd_list() -> Result<(), String> {
     let mut api = HidApi::new().map_err(|e| e.to_string())?;
     let devices = device::list(&mut api).map_err(|e| e.to_string())?;
     if devices.is_empty() {
-        println!("No QuadCast 2 lighting device found.");
+        println!("No HyperX microphone found.");
     }
     for d in devices {
+        let support = match d.model.support() {
+            Support::Supported => "supported",
+            Support::Untested => "untested",
+        };
         println!(
-            "interface {}  {} [{}]  serial={}  {}",
+            "interface {}  {} ({})  {} [{}]  serial={}  {}",
             d.interface,
+            d.model.name(),
+            support,
             d.product.as_deref().unwrap_or("?"),
             d.model.id(),
             d.serial.as_deref().unwrap_or("?"),
@@ -83,6 +89,11 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
         Status::Connected { path, model } => {
             eprintln!("connected: {} ({}) {path}", model.id(), model.name())
         }
+        Status::Unsupported { model } => eprintln!(
+            "detected {} ({}), but Castlight does not support it yet",
+            model.name(),
+            model.id()
+        ),
         Status::Disconnected { reason } => eprintln!("waiting for device: {reason}"),
     })
     .map_err(|e| e.to_string())?;

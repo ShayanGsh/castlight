@@ -4,7 +4,7 @@
 //! to send them continuously. [`Driver`] does that on one thread, reconnects
 //! after unplug or sleep, and lets the caller change brightness at any time.
 
-use crate::device::{Error, Light};
+use crate::device::{self, Error, Found, Light};
 use crate::model::MicModel;
 use crate::protocol::FRAME_INTERVAL_MS;
 use hidapi::HidApi;
@@ -31,8 +31,18 @@ impl Lighting {
 /// Connection state reported to the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    Connected { path: String, model: MicModel },
-    Disconnected { reason: String },
+    Connected {
+        path: String,
+        model: MicModel,
+    },
+    /// A recognised mic is connected, but Castlight does not drive it yet.
+    /// No frames are sent while this is the current state.
+    Unsupported {
+        model: MicModel,
+    },
+    Disconnected {
+        reason: String,
+    },
 }
 
 enum Command {
@@ -110,14 +120,20 @@ fn run<F: Fn(Status)>(
     loop {
         // Connect if needed.
         if light.is_none() {
-            match Light::open(&mut api) {
-                Ok(l) => {
+            match device::find(&mut api) {
+                Ok(Found::Supported(l)) => {
                     report(Status::Connected {
                         path: l.path.clone(),
                         model: l.model,
                     });
                     light = Some(l);
                 }
+                // Never open or write to an untested model; keep polling so a
+                // supported mic connected later still gets picked up.
+                Ok(Found::Unsupported(model)) => report(Status::Unsupported { model }),
+                Ok(Found::None) => report(Status::Disconnected {
+                    reason: Error::NotFound.to_string(),
+                }),
                 Err(e) => report(Status::Disconnected {
                     reason: e.to_string(),
                 }),

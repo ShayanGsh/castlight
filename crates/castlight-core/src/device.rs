@@ -1,6 +1,6 @@
-//! Opening the lighting device and sending frames.
+//! Finding the lighting device and sending frames.
 
-use crate::model::MicModel;
+use crate::model::{MicModel, Support};
 use crate::protocol::{self, PACKET_SIZE};
 use hidapi::{HidApi, HidDevice};
 use std::fmt;
@@ -15,7 +15,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Hid(e) => write!(f, "HID error: {e}"),
-            Error::NotFound => write!(f, "QuadCast 2 lighting device not found"),
+            Error::NotFound => write!(f, "no supported microphone found"),
         }
     }
 }
@@ -38,7 +38,17 @@ pub struct DeviceInfo {
     pub serial: Option<String>,
 }
 
-/// An open QuadCast 2 lighting interface.
+/// What [`find`] came across while looking for a device to drive.
+pub enum Found {
+    /// A model Castlight can drive, opened and ready for frames.
+    Supported(Light),
+    /// Only models Castlight does not drive yet are connected.
+    Unsupported(MicModel),
+    /// Nothing Castlight recognises.
+    None,
+}
+
+/// An open lighting interface of a supported model.
 pub struct Light {
     dev: HidDevice,
     pub path: String,
@@ -46,24 +56,6 @@ pub struct Light {
 }
 
 impl Light {
-    /// Open the first connected QuadCast 2 lighting interface.
-    pub fn open(api: &mut HidApi) -> Result<Self, Error> {
-        api.refresh_devices()?;
-        let info = api
-            .device_list()
-            .find(|d| {
-                d.vendor_id() == protocol::VENDOR_ID
-                    && d.product_id() == protocol::PRODUCT_ID
-                    && d.interface_number() == protocol::INTERFACE
-            })
-            .ok_or(Error::NotFound)?;
-        let path = info.path().to_string_lossy().into_owned();
-        let model =
-            MicModel::from_ids(info.vendor_id(), info.product_id()).ok_or(Error::NotFound)?;
-        let dev = info.open_device(api)?;
-        Ok(Light { dev, path, model })
-    }
-
     /// Send one frame (header + data).
     pub fn send_frame(&self, top: u8, bottom: u8) -> Result<(), Error> {
         self.send(&protocol::header_packet())?;
@@ -80,14 +72,45 @@ impl Light {
     }
 }
 
-/// List every HID interface of the lighting device.
+/// Find the first connected model Castlight supports and open it.
+///
+/// Untested models are only reported, never opened or written to.
+pub fn find(api: &mut HidApi) -> Result<Found, Error> {
+    api.refresh_devices()?;
+    let mut unsupported = None;
+
+    for d in api.device_list() {
+        let Some(model) = MicModel::from_ids(d.vendor_id(), d.product_id()) else {
+            continue;
+        };
+        if !has_lighting_interface(model, d.interface_number()) {
+            continue;
+        }
+
+        if model.support() == Support::Supported {
+            let path = d.path().to_string_lossy().into_owned();
+            let dev = d.open_device(api)?;
+            return Ok(Found::Supported(Light { dev, path, model }));
+        }
+        unsupported.get_or_insert(model);
+    }
+
+    Ok(match unsupported {
+        Some(model) => Found::Unsupported(model),
+        None => Found::None,
+    })
+}
+
+/// List every HID interface of every recognised lighting device.
 pub fn list(api: &mut HidApi) -> Result<Vec<DeviceInfo>, Error> {
     api.refresh_devices()?;
     Ok(api
         .device_list()
-        .filter(|d| d.vendor_id() == protocol::VENDOR_ID && d.product_id() == protocol::PRODUCT_ID)
         .filter_map(|d| {
             let model = MicModel::from_ids(d.vendor_id(), d.product_id())?;
+            if !has_lighting_interface(model, d.interface_number()) {
+                return None;
+            }
             Some(DeviceInfo {
                 path: d.path().to_string_lossy().into_owned(),
                 interface: d.interface_number(),
@@ -97,4 +120,40 @@ pub fn list(api: &mut HidApi) -> Result<Vec<DeviceInfo>, Error> {
             })
         })
         .collect())
+}
+
+/// Which interfaces can carry lighting reports.
+///
+/// The QuadCast 2 is the only model whose lighting interface is known, so every
+/// interface of an untested model counts until it has been checked on hardware.
+fn has_lighting_interface(model: MicModel, interface: i32) -> bool {
+    match model {
+        MicModel::QuadCast2 => interface == protocol::INTERFACE,
+        MicModel::QuadCastS | MicModel::DuoCast | MicModel::QuadCast2S => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quadcast2_needs_interface_zero() {
+        assert!(has_lighting_interface(MicModel::QuadCast2, 0));
+        assert!(!has_lighting_interface(MicModel::QuadCast2, 1));
+        assert!(!has_lighting_interface(MicModel::QuadCast2, -1));
+    }
+
+    #[test]
+    fn untested_models_accept_any_interface() {
+        for model in [MicModel::QuadCastS, MicModel::DuoCast, MicModel::QuadCast2S] {
+            assert!(has_lighting_interface(model, 0));
+            assert!(has_lighting_interface(model, 2));
+        }
+    }
+
+    #[test]
+    fn not_found_is_explained() {
+        assert_eq!(Error::NotFound.to_string(), "no supported microphone found");
+    }
 }

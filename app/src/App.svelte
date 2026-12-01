@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import MicPreview from "./lib/mics/MicPreview.svelte";
 
   type ZoneKey = "top" | "bottom";
@@ -10,14 +11,18 @@
     top: number;
     bottom: number;
     connected: boolean;
+    supported: boolean;
     detail: string;
     model: string | null;
+    model_name: string | null;
   }
 
   interface DeviceStatus {
     connected: boolean;
+    supported: boolean;
     detail: string;
     model: string | null;
+    model_name: string | null;
   }
 
   interface ZoneSpec {
@@ -34,12 +39,20 @@
   const RESTORE_DEFAULT = 15;
   /** Minimum gap between `set_lighting` calls while dragging. */
   const THROTTLE_MS = 50;
+  /** Where to read how to add support for a model Castlight cannot drive yet. */
+  const SUPPORT_URL =
+    "https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md";
 
   let levels = $state<Record<ZoneKey, number>>({ top: 15, bottom: 0 });
   let remembered = $state<Record<ZoneKey, number>>({ top: 15, bottom: 15 });
   let connected = $state(false);
+  let supported = $state(false);
   let detail = $state("Starting…");
   let model = $state<string | null>(null);
+  let modelName = $state<string | null>(null);
+
+  /** A known mic is connected but Castlight cannot drive it yet. */
+  let unsupported = $derived(model !== null && !supported);
 
   // Leading + trailing throttle: the first change goes out at once, later ones
   // are coalesced so dragging never floods the backend.
@@ -89,6 +102,20 @@
     push();
   }
 
+  function openHelp() {
+    openUrl(SUPPORT_URL).catch((error: unknown) =>
+      console.warn("could not open the help link", error),
+    );
+  }
+
+  function applyStatus(status: DeviceStatus) {
+    connected = status.connected;
+    supported = status.supported;
+    detail = status.detail;
+    model = status.model;
+    modelName = status.model_name;
+  }
+
   onMount(() => {
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
@@ -98,9 +125,7 @@
       try {
         unlisten = await listen<DeviceStatus>("device-status", (event) => {
           gotStatus = true;
-          connected = event.payload.connected;
-          detail = event.payload.detail;
-          model = event.payload.model;
+          applyStatus(event.payload);
         });
         if (disposed) {
           unlisten();
@@ -115,9 +140,13 @@
         remembered.bottom = state.bottom > 0 ? state.bottom : RESTORE_DEFAULT;
         // A status event that arrived meanwhile is newer than this snapshot.
         if (!gotStatus) {
-          connected = state.connected;
-          detail = state.detail;
-          model = state.model;
+          applyStatus({
+            connected: state.connected,
+            supported: state.supported,
+            detail: state.detail,
+            model: state.model,
+            model_name: state.model_name,
+          });
         }
       } catch (error: unknown) {
         detail = `Backend unavailable: ${String(error)}`;
@@ -138,13 +167,14 @@
   <header class="flex items-baseline justify-between">
     <h1 class="text-lg font-semibold tracking-tight">Castlight</h1>
     <span class="text-[10px] font-medium tracking-[0.18em] text-neutral-600 uppercase">
-      QuadCast 2
+      {modelName ?? "QuadCast 2"}
     </span>
   </header>
 
   <div class="flex flex-1 items-center justify-center">
     <MicPreview
       {model}
+      {modelName}
       top={levels.top}
       bottom={levels.bottom}
       mode={connected ? "custom" : "idle"}
@@ -152,7 +182,24 @@
   </div>
 
   <div class="flex flex-col gap-3">
-    {#each ZONES as zone (zone.key)}
+    {#if unsupported}
+      <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 py-4">
+        <h2 class="text-sm font-semibold text-neutral-200">
+          {modelName ?? "This mic"} detected
+        </h2>
+        <p class="mt-1 text-xs leading-relaxed text-neutral-400">
+          Castlight doesn't support this mic yet. You can help add it.
+        </p>
+        <button
+          type="button"
+          class="mt-3 cursor-pointer rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-xs font-medium text-neutral-100 transition-colors duration-150 hover:bg-neutral-700"
+          onclick={openHelp}
+        >
+          How to help
+        </button>
+      </section>
+    {:else}
+      {#each ZONES as zone (zone.key)}
       {@const on = levels[zone.key] > 0}
       <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 pt-3 pb-2">
         <div class="flex items-center justify-between gap-3">
@@ -192,17 +239,26 @@
           oninput={(event) => setLevel(zone.key, Number(event.currentTarget.value))}
         />
       </section>
-    {/each}
+      {/each}
+    {/if}
   </div>
 
   <footer class="flex items-center gap-2 text-xs">
     <span
       class="size-2 shrink-0 rounded-full {connected
         ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
-        : 'bg-neutral-600'}"
+        : unsupported
+          ? 'bg-amber-400'
+          : 'bg-neutral-600'}"
     ></span>
-    <span class="shrink-0 font-medium {connected ? 'text-emerald-300' : 'text-neutral-400'}">
-      {connected ? "Connected" : "Mic not found"}
+    <span
+      class="shrink-0 font-medium {connected
+        ? 'text-emerald-300'
+        : unsupported
+          ? 'text-amber-300'
+          : 'text-neutral-400'}"
+    >
+      {connected ? "Connected" : unsupported ? "Not supported yet" : "Mic not found"}
     </span>
     <span class="truncate text-neutral-600" title={detail}>{detail}</span>
   </footer>

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" fill="none" role="img" aria-label="Castlight — Control your QuadCast 2 lights. No NGENUITY needed.">
+  <title>Castlight</title>
+  <defs>
+    <!-- card frame -->
+    <clipPath id="bl-card">
+      <rect x="0" y="0" width="1280" height="320" rx="22"/>
+    </clipPath>
+
+    <!-- warm ambient behind the icon -->
+    <radialGradient id="bl-warm" gradientUnits="userSpaceOnUse" cx="176" cy="160" r="330">
+      <stop offset="0" stop-color="#ff7a3d" stop-opacity="0.20"/>
+      <stop offset="0.35" stop-color="#ff7a3d" stop-opacity="0.10"/>
+      <stop offset="0.7" stop-color="#ff7a3d" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#ff7a3d" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- faint warm pool on the right, behind the mic motif -->
+    <radialGradient id="bl-warm-right" gradientUnits="userSpaceOnUse" cx="1112" cy="160" r="250">
+      <stop offset="0" stop-color="#ff7a3d" stop-opacity="0.12"/>
+      <stop offset="0.5" stop-color="#ff4d2e" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ff4d2e" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- edge fade -->
+    <radialGradient id="bl-vignette" gradientUnits="userSpaceOnUse" cx="640" cy="160" r="720">
+      <stop offset="0" stop-color="#05070a" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#05070a" stop-opacity="0"/>
+      <stop offset="1" stop-color="#05070a" stop-opacity="0.55"/>
+    </radialGradient>
+
+    <!-- the glow gradient, from tokens.css -->
+    <linearGradient id="bl-lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="0.55" stop-color="#ff8a3d"/>
+      <stop offset="1" stop-color="#ff4d2e"/>
+    </linearGradient>
+
+    <linearGradient id="bl-dim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2e38"/>
+      <stop offset="1" stop-color="#20242c"/>
+    </linearGradient>
+
+    <filter id="bl-soft" x="-70%" y="-70%" width="240%" height="240%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+
+    <filter id="bl-soft-sm" x="-70%" y="-70%" width="240%" height="240%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+
+    <!-- icon gradients (icon.svg geometry, 1024 box) -->
+    <radialGradient id="bl-ic-bg" cx="0.5" cy="0.38" r="0.85">
+      <stop offset="0" stop-color="#181b23"/>
+      <stop offset="1" stop-color="#12141a"/>
+    </radialGradient>
+
+    <linearGradient id="bl-ic-lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="0.55" stop-color="#ff8a3d"/>
+      <stop offset="1" stop-color="#ff4d2e"/>
+    </linearGradient>
+
+    <linearGradient id="bl-ic-dim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2e38"/>
+      <stop offset="1" stop-color="#20242c"/>
+    </linearGradient>
+
+    <filter id="bl-ic-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="36"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#bl-card)">
+    <!-- surface -->
+    <rect x="0" y="0" width="1280" height="320" fill="#0f1116"/>
+
+    <!-- light -->
+    <rect x="0" y="0" width="1280" height="320" fill="url(#bl-warm)"/>
+    <rect x="0" y="0" width="1280" height="320" fill="url(#bl-warm-right)"/>
+
+    <!-- right: oversized mic silhouette, unlit, with a faint lit crown -->
+    <g opacity="0.75">
+      <g stroke="#ff7a3d" fill="none">
+        <circle cx="1112" cy="160" r="176" stroke-opacity="0.085"/>
+        <circle cx="1112" cy="160" r="224" stroke-opacity="0.05"/>
+        <circle cx="1112" cy="160" r="276" stroke-opacity="0.028"/>
+      </g>
+
+      <g transform="translate(1112 160) scale(0.5)">
+        <!-- lit crown, blurred bloom -->
+        <path d="M -150 0 L -150 -100 A 150 150 0 0 1 150 -100 L 150 0 Z"
+              fill="url(#bl-lit)" opacity="0.35" filter="url(#bl-soft)"/>
+        <!-- stand -->
+        <rect x="-56" y="238" width="112" height="76" rx="32" fill="#2a2e38" opacity="0.75"/>
+        <rect x="-140" y="298" width="280" height="64" rx="32" fill="#2a2e38" opacity="0.75"/>
+        <!-- capsule, dark -->
+        <rect x="-150" y="-250" width="300" height="500" rx="150" fill="url(#bl-dim)" opacity="0.9"/>
+        <!-- capsule, lit crown -->
+        <path d="M -150 0 L -150 -100 A 150 150 0 0 1 150 -100 L 150 0 Z"
+              fill="url(#bl-lit)" opacity="0.5"/>
+      </g>
+    </g>
+
+    <!-- edge fade -->
+    <rect x="0" y="0" width="1280" height="320" fill="url(#bl-vignette)"/>
+    <rect x="0.5" y="0.5" width="1279" height="319" rx="21.5" stroke="#ffffff" stroke-opacity="0.045"/>
+
+    <!-- app icon, inlined from icon.svg, 160 px tall -->
+    <g transform="translate(96 80) scale(0.15625)">
+      <rect x="0" y="0" width="1024" height="1024" rx="220" fill="url(#bl-ic-bg)"/>
+      <path d="M 362 462 L 362 362 A 150 150 0 0 1 662 362 L 662 462 Z"
+            fill="url(#bl-ic-lit)" opacity="0.55" filter="url(#bl-ic-glow)"/>
+      <rect x="456" y="700" width="112" height="76" rx="32" fill="#2a2e38"/>
+      <rect x="372" y="760" width="280" height="64" rx="32" fill="#2a2e38"/>
+      <rect x="362" y="212" width="300" height="500" rx="150" fill="url(#bl-ic-dim)"/>
+      <path d="M 362 462 L 362 362 A 150 150 0 0 1 662 362 L 662 462 Z" fill="url(#bl-ic-lit)"/>
+    </g>
+
+    <!-- wordmark -->
+    <g font-family="Segoe UI, Inter, system-ui, sans-serif">
+      <text x="304" y="156" font-size="72" font-weight="700" letter-spacing="-1.5" fill="#eceef3">Castlight</text>
+      <text x="304" y="206" font-size="26" font-weight="400" letter-spacing="0.1" fill="#9aa1ad">Control your QuadCast 2 lights. No NGENUITY needed.</text>
+    </g>
+  </g>
+</svg>
