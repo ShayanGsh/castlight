@@ -1,9 +1,10 @@
 //! Tray icon, its menu and the window helpers it drives.
 //!
-//! The app lives in the tray: closing the window only hides it, and everything
-//! that needs the app to end goes through the Quit entry.
+//! The app lives in the tray: the window is created when it is wanted and
+//! destroyed when it is closed, so no webview is kept around in the background.
 
 use crate::commands::AppState;
+use crate::window;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Runtime};
@@ -48,10 +49,13 @@ pub fn init(app: &App) -> tauri::Result<()> {
         // Left click toggles the window, so the menu opens on right click only.
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
-            OPEN_ID => show_main_window(app),
+            OPEN_ID => window::show(app),
             LIGHTS_OFF_ID => toggle_lights(app, &lights_off),
             AUTOSTART_ID => toggle_autostart(app, &autostart),
-            QUIT_ID => app.exit(0),
+            QUIT_ID => {
+                crate::request_quit();
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -61,7 +65,7 @@ pub fn init(app: &App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                toggle_main_window(tray.app_handle());
+                window::toggle(tray.app_handle());
             }
         });
 
@@ -71,34 +75,6 @@ pub fn init(app: &App) -> tauri::Result<()> {
 
     builder.build(app)?;
     Ok(())
-}
-
-/// Show and focus the settings window.
-pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
-        if let Err(e) = window.show() {
-            eprintln!("window: could not show: {e}");
-        }
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
-
-/// Hide the window if it is on screen, otherwise bring it back.
-fn toggle_main_window<R: Runtime>(app: &AppHandle<R>) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let visible = window.is_visible().unwrap_or(false);
-    let minimized = window.is_minimized().unwrap_or(false);
-
-    if visible && !minimized {
-        if let Err(e) = window.hide() {
-            eprintln!("window: could not hide: {e}");
-        }
-    } else {
-        show_main_window(app);
-    }
 }
 
 fn toggle_lights<R: Runtime>(app: &AppHandle<R>, item: &CheckMenuItem<R>) {

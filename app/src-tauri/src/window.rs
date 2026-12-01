@@ -1,0 +1,73 @@
+//! Lifecycle of the settings window.
+//!
+//! A hidden window still keeps its WebView2 processes (`msedgewebview2.exe`)
+//! loaded, which costs far more than the rest of this app. So the window is
+//! never hidden: it is destroyed when the user is done with it, and anything
+//! that needs it again builds a fresh one.
+
+use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+/// Label of the settings window, shared with `tauri.conf.json`.
+pub const LABEL: &str = "main";
+
+const TITLE: &str = "Castlight";
+const WIDTH: f64 = 420.0;
+const HEIGHT: f64 = 560.0;
+
+/// Bring the window up: build it when it was destroyed, otherwise show it.
+pub fn show<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        if let Err(e) = window.unminimize() {
+            eprintln!("window: could not unminimize: {e}");
+        }
+        if let Err(e) = window.show() {
+            eprintln!("window: could not show: {e}");
+        }
+        if let Err(e) = window.set_focus() {
+            eprintln!("window: could not focus: {e}");
+        }
+        return;
+    }
+
+    match build(app) {
+        Ok(window) => {
+            if let Err(e) = window.set_focus() {
+                eprintln!("window: could not focus: {e}");
+            }
+        }
+        Err(e) => eprintln!("window: could not create: {e}"),
+    }
+}
+
+/// Destroy the window and with it the webview, so WebView2's processes exit.
+pub fn destroy<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        if let Err(e) = window.destroy() {
+            eprintln!("window: could not destroy: {e}");
+        }
+    }
+}
+
+/// Tray left click: show the window, or destroy it while it is on screen.
+pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        show(app);
+        return;
+    };
+    let on_screen = window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
+
+    if on_screen {
+        destroy(app);
+    } else {
+        show(app);
+    }
+}
+
+/// Build the window as the `main` entry in `tauri.conf.json` describes it.
+fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
+    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+        .title(TITLE)
+        .inner_size(WIDTH, HEIGHT)
+        .resizable(false)
+        .build()
+}

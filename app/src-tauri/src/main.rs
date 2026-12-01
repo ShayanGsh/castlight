@@ -5,21 +5,37 @@ mod commands;
 mod saver;
 mod settings;
 mod tray;
+mod window;
 
 use castlight_core::{Driver, Lighting};
 use commands::{AppState, DeviceStatus};
 use settings::Settings;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
 
 /// Passed by the autostart entry: start in the tray instead of opening the window.
 const MINIMIZED_ARG: &str = "--minimized";
+
+/// Set by the tray's Quit entry. Destroying the window only sends the app back
+/// to the tray, so this flag is the one thing allowed to end the process.
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Ask the run loop to let the app exit. Call right before `app.exit`.
+pub(crate) fn request_quit() {
+    QUIT_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+fn quit_requested() -> bool {
+    QUIT_REQUESTED.load(Ordering::SeqCst)
+}
 
 fn main() {
     let app = tauri::Builder::default()
         // Registered first: a second launch hands its arguments to the running
         // instance and exits before it starts a driver or opens the window.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main_window(app);
+            // A second launch only brings the window back; this process carries on.
+            window::show(app);
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -33,6 +49,8 @@ fn main() {
 
             // The driver reports from its own thread, so send updates through
             // the app handle: store them for `get_state` and push an event.
+            // Emitting on the handle reaches every window, including one built
+            // again after the old one was destroyed.
             let handle = app.handle().clone();
             match Driver::start(
                 Lighting::new(settings.top, settings.bottom),
@@ -62,22 +80,13 @@ fn main() {
 
             tray::init(app)?;
 
-            // The window starts hidden so an autostart launch never flashes it.
+            // Nothing is created from the config, so an autostart launch stays
+            // windowless and only a normal launch opens the settings window.
             if !is_minimized_launch() {
-                tray::show_main_window(app.handle());
+                window::show(app.handle());
             }
 
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            // Closing only hides the window: the app keeps running in the tray
-            // and only the tray's Quit entry ends it.
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                if let Err(e) = window.hide() {
-                    eprintln!("window: could not hide: {e}");
-                }
-            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
@@ -86,13 +95,22 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|handle, event| match event {
+        // Destroying the window leaves no windows behind, which normally ends
+        // the app; it has to keep streaming in the tray instead. Only the
+        // tray's Quit may let the exit through.
+        tauri::RunEvent::ExitRequested { api, .. } => {
+            if !quit_requested() {
+                api.prevent_exit();
+            }
+        }
+        tauri::RunEvent::Exit => {
             if let Some(state) = handle.try_state::<AppState>() {
                 state.stop_driver();
                 state.flush_settings();
             }
         }
+        _ => {}
     });
 }
 
