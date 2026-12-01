@@ -1,12 +1,6 @@
 <div align="center">
 
-<img src="design/icon-256.png" width="128" alt="Castlight icon">
-
-# Castlight
-
-**Your QuadCast 2's lights, your way. No NGENUITY needed.**
-
-Dim the top, switch off the bottom, kill the wave effect, and get your FPS back.
+<img src="design/banner.png" alt="Castlight: control your QuadCast 2 lights. No NGENUITY needed." width="100%">
 
 [![Latest release](https://img.shields.io/github/v/release/ShayanGsh/castlight?style=flat-square&color=ff7a3d)](https://github.com/ShayanGsh/castlight/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/ShayanGsh/castlight/total?style=flat-square&color=ffb347)](https://github.com/ShayanGsh/castlight/releases)
@@ -15,42 +9,48 @@ Dim the top, switch off the bottom, kill the wave effect, and get your FPS back.
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-2a2e38?style=flat-square&logo=windows)
 ![Built with Tauri and Rust](https://img.shields.io/badge/built%20with-Tauri%20%2B%20Rust-2a2e38?style=flat-square&logo=tauri)
 
-[**⬇️ Download**](https://github.com/ShayanGsh/castlight/releases/latest) · [Why I made this](#-why-i-made-this) · [Roadmap](#%EF%B8%8F-roadmap) · [Help support your mic](docs/device-support.md)
+**[Download](https://github.com/ShayanGsh/castlight/releases/latest)** · [Features](#features) · [Why](#why-i-made-this) · [Supported mics](#supported-mics) · [Roadmap](#roadmap)
 
 <!-- Screenshot goes here once the new UI lands -->
 
 </div>
 
-## ✨ What it does
+Dim the top light, switch off the bottom one, kill the wave effect, and get
+your FPS back. Castlight is a small tray app for the HyperX QuadCast 2 that
+replaces NGENUITY for lighting.
+
+## Features
 
 | | |
 | --- | --- |
 | 🎚️ **Per-zone brightness** | A slider for the top and bottom lights. The mic follows as you drag. |
 | 🌙 **Lights off** | One click in the tray turns everything off. Your levels are remembered. |
 | 🪶 **Stays out of the way** | Lives in the tray. Closing the window doesn't quit it. |
-| 🚀 **Start with Windows** | Starts hidden at login, so your lights are right from the first second. |
+| 🚀 **Start with Windows** | Starts hidden at login, so your lights are right from the start. |
 | 🔇 **Mute still works** | The mic's own mute light keeps working like it always did. |
 | ⌨️ **Command line too** | `castlight.exe` if you'd rather script it. |
 
-## 💡 Why I made this
+## Why I made this
 
-In 2025 HyperX released a new NGENUITY, and **it doesn't support the QuadCast 2**.
-The only official way to set its lights is the old app, now called NGENUITY
-Legacy, which HyperX says gets limited support after August 2025.
+In 2025 HyperX released a new NGENUITY, and **it doesn't support the
+QuadCast 2**. The only official way to set its lights is the old app, now
+called NGENUITY Legacy, which HyperX says gets limited support after August
+2025.
 
-And the legacy app has real problems:
+The legacy app has real problems:
 
-- 🐛 **It slowly breaks your PC.** Its helper process leaks Windows handles,
+- **It slowly breaks your PC.** Its helper process leaks Windows handles,
   about 76 per second on my machine, around 5 million a day. After a day my
   games ran at half their frame rate. After a few days, 1 to 5 FPS. Ending
   the helper fixed it instantly.
-- 🔁 **The mic forgets everything.** Close NGENUITY and the lights jump back to
+- **The mic forgets everything.** Close NGENUITY and the lights jump back to
   the default wave effect. There's no "set it and close it".
-- 🐘 **It's huge** for what I needed: a dim top light and the bottom one off.
+- **It's huge** for what I needed: a dim top light and the bottom one off.
 
-So I built the small app I wanted. Castlight does that one job and keeps doing it.
+So I built the small app I wanted. Castlight does that one job and keeps
+doing it.
 
-## 📦 Install
+## Install
 
 1. **Quit NGENUITY** and remove it from your startup apps. Two apps driving
    the lights will fight over them.
@@ -61,7 +61,7 @@ So I built the small app I wanted. Castlight does that one job and keeps doing i
    code-signed. Click **More info**, then **Run anyway**.
 
 <details>
-<summary>🔐 Checking your download (optional)</summary>
+<summary>Checking your download (optional)</summary>
 
 Every release is built by GitHub Actions straight from this repo and comes
 with a build attestation and a `SHA256SUMS.txt`. With the
@@ -74,19 +74,19 @@ gh attestation verify <downloaded file> --repo ShayanGsh/castlight
 
 </details>
 
-## 🎤 Supported mics
+## Supported mics
 
 | Mic | Status |
 | --- | --- |
 | HyperX QuadCast 2 | ✅ Supported |
-| HyperX QuadCast S | 🧪 Detected, not supported yet |
-| HyperX QuadCast 2 S | 🧪 Detected, not supported yet |
-| HyperX DuoCast | 🧪 Detected, not supported yet |
+| HyperX QuadCast S | Detected, needs testers |
+| HyperX QuadCast 2 S | Detected, needs testers |
+| HyperX DuoCast | Detected, needs testers |
 
-Have one of the 🧪 mics? You can help add it in about ten minutes, no coding
-needed. See **[how to help support your mic](docs/device-support.md)**.
+Have one of the mics that needs testers? You can help add it in about ten
+minutes, no coding needed: **[how to help support your mic](docs/device-support.md)**.
 
-## 🗺️ Roadmap
+## Roadmap
 
 | Feature | Status |
 | --- | --- |
@@ -95,17 +95,17 @@ needed. See **[how to help support your mic](docs/device-support.md)**.
 | App preview that looks and lights up like your real mic | 🚧 In progress |
 | A new look for the app | 🚧 In progress |
 | Our own installer with a modern, animated setup | 🚧 In progress |
-| Free the window's memory when it's closed (about 170 MB today) | 🔜 Next |
-| Automatic updates | 🔜 Next |
-| QuadCast S, QuadCast 2 S and DuoCast | 🙋 Needs testers |
+| Free the window's memory when it's closed (about 170 MB today) | 📋 Next |
+| Automatic updates | 📋 Next |
+| QuadCast S, QuadCast 2 S and DuoCast | Needs testers |
 | Effects: breathing, pulse, blink, adjustable wave | 📋 Planned |
 | Lights that react to your voice | 📋 Planned |
 | Presets you can switch from the tray | 📋 Planned |
 | Linux and macOS | 📋 Planned |
-| Color on the QuadCast 2 | ❌ Not possible, it only has brightness |
-| Firmware updates | ❌ Not planned, use NGENUITY Legacy for those |
+| Color on the QuadCast 2 | Not possible, it only has brightness |
+| Firmware updates | Not planned, use NGENUITY Legacy for those |
 
-## ⌨️ Command line
+## Command line
 
 ```sh
 castlight set --top 15 --bottom 0               # runs until Ctrl+C
@@ -115,7 +115,7 @@ castlight list                                  # show connected mics
 
 The lights only hold while `castlight set` is running (see below for why).
 
-## ⚙️ How it works
+## How it works
 
 The QuadCast 2 has no memory for lighting. It wants a fresh lighting frame
 about every 55 ms and falls back to its wave effect the moment they stop.
@@ -125,7 +125,7 @@ The lights are their own USB device (`03F0:09AF`), separate from the
 microphone audio, so Castlight never touches your sound.
 
 <details>
-<summary>🛠️ Build from source</summary>
+<summary>Build from source</summary>
 
 You need Rust (stable), Node 24 and pnpm.
 
@@ -146,18 +146,18 @@ manifest conflict MinGW would otherwise cause.
 | `crates/castlight-cli` | The `castlight` command |
 | `crates/castlight-install` | The installer's install and uninstall logic |
 | `app` | The tray app (Tauri 2, Svelte 5, Tailwind) |
-| `design` | Icon, design tokens and the visual language |
+| `design` | Icon, banner, design tokens and the visual language |
 
 </details>
 
-## 🙏 Credits
+## Credits
 
 The lighting protocol was worked out by
 [QuadcastRGB](https://github.com/Ors1mer/QuadcastRGB) by Ors1mer. Thank you!
 (On the QuadCast 2 the two zones turn out to be the other way round, which
 Castlight accounts for.)
 
-## 📄 License
+## License
 
 [GPL-2.0-only](LICENSE).
 

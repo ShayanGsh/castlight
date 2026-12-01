@@ -15,9 +15,9 @@
     </radialGradient>
 
     <!-- faint warm pool on the right, behind the mic motif -->
-    <radialGradient id="bl-warm-right" gradientUnits="userSpaceOnUse" cx="1112" cy="160" r="250">
-      <stop offset="0" stop-color="#ff7a3d" stop-opacity="0.12"/>
-      <stop offset="0.5" stop-color="#ff4d2e" stop-opacity="0.04"/>
+    <radialGradient id="bl-warm-right" gradientUnits="userSpaceOnUse" cx="1128" cy="160" r="220">
+      <stop offset="0" stop-color="#ff7a3d" stop-opacity="0.07"/>
+      <stop offset="0.5" stop-color="#ff4d2e" stop-opacity="0.02"/>
       <stop offset="1" stop-color="#ff4d2e" stop-opacity="0"/>
     </radialGradient>
 
@@ -46,6 +46,10 @@
 
     <filter id="bl-soft-sm" x="-70%" y="-70%" width="240%" height="240%">
       <feGaussianBlur stdDeviation="10"/>
+    </filter>
+
+    <filter id="bl-haze" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="1.6"/>
     </filter>
 
     <!-- icon gradients (icon.svg geometry, 1024 box) -->
@@ -79,25 +83,25 @@
     <rect x="0" y="0" width="1280" height="320" fill="url(#bl-warm-right)"/>
 
     <!-- right: oversized mic silhouette, unlit, with a faint lit crown -->
-    <g opacity="0.75">
+    <g opacity="0.46">
       <g stroke="#ff7a3d" fill="none">
-        <circle cx="1112" cy="160" r="176" stroke-opacity="0.085"/>
-        <circle cx="1112" cy="160" r="224" stroke-opacity="0.05"/>
-        <circle cx="1112" cy="160" r="276" stroke-opacity="0.028"/>
+        <circle cx="1132" cy="158" r="152" stroke-opacity="0.07"/>
+        <circle cx="1132" cy="158" r="196" stroke-opacity="0.045"/>
+        <circle cx="1132" cy="158" r="244" stroke-opacity="0.022"/>
       </g>
 
-      <g transform="translate(1112 160) scale(0.5)">
+      <g transform="translate(1132 158) scale(0.42)" filter="url(#bl-haze)">
         <!-- lit crown, blurred bloom -->
         <path d="M -150 0 L -150 -100 A 150 150 0 0 1 150 -100 L 150 0 Z"
-              fill="url(#bl-lit)" opacity="0.35" filter="url(#bl-soft)"/>
+              fill="url(#bl-lit)" opacity="0.24" filter="url(#bl-soft)"/>
         <!-- stand -->
         <rect x="-56" y="238" width="112" height="76" rx="32" fill="#2a2e38" opacity="0.75"/>
         <rect x="-140" y="298" width="280" height="64" rx="32" fill="#2a2e38" opacity="0.75"/>
         <!-- capsule, dark -->
-        <rect x="-150" y="-250" width="300" height="500" rx="150" fill="url(#bl-dim)" opacity="0.9"/>
+        <rect x="-150" y="-250" width="300" height="500" rx="150" fill="url(#bl-dim)" opacity="0.7"/>
         <!-- capsule, lit crown -->
         <path d="M -150 0 L -150 -100 A 150 150 0 0 1 150 -100 L 150 0 Z"
-              fill="url(#bl-lit)" opacity="0.5"/>
+              fill="url(#bl-lit)" opacity="0.36"/>
       </g>
     </g>
 
