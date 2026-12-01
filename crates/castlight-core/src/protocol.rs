@@ -34,8 +34,10 @@ const COLOR_CODE: u8 = 0x81;
 /// tooling uses by default).
 const BASE_COLOR: [u8; 3] = [0xF2, 0x00, 0x00];
 
-const BOTTOM_OFFSET: usize = 0;
-const TOP_OFFSET: usize = 4;
+/// Data report slot of the bottom zone.
+pub const BOTTOM_OFFSET: usize = 0;
+/// Data report slot of the top zone.
+pub const TOP_OFFSET: usize = 4;
 
 /// Header report sent before every data packet.
 pub fn header_packet() -> [u8; PACKET_SIZE] {
@@ -51,6 +53,23 @@ pub fn data_packet(top: u8, bottom: u8) -> [u8; PACKET_SIZE] {
     let mut p = [0u8; PACKET_SIZE];
     write_zone(&mut p, BOTTOM_OFFSET, bottom);
     write_zone(&mut p, TOP_OFFSET, top);
+    p
+}
+
+/// Data report with an explicit RGB colour per slot.
+///
+/// `slots` holds `(offset, [r, g, b])` pairs, where the offset is the slot the
+/// zone lives at (see [`BOTTOM_OFFSET`] and [`TOP_OFFSET`]). Slots that do not
+/// fit in the packet are ignored; later entries overwrite earlier ones.
+pub fn data_packet_slots(slots: &[(usize, [u8; 3])]) -> [u8; PACKET_SIZE] {
+    let mut p = [0u8; PACKET_SIZE];
+    for &(offset, rgb) in slots {
+        if offset + 4 > PACKET_SIZE {
+            continue;
+        }
+        p[offset] = COLOR_CODE;
+        p[offset + 1..offset + 4].copy_from_slice(&rgb);
+    }
     p
 }
 
@@ -84,5 +103,30 @@ mod tests {
     fn brightness_scales_and_clamps() {
         assert_eq!(data_packet(15, 0)[5], (0xF2u16 * 15 / 100) as u8);
         assert_eq!(data_packet(250, 0)[5], 0xF2);
+    }
+
+    #[test]
+    fn arbitrary_rgb_per_slot() {
+        let d = data_packet_slots(&[(BOTTOM_OFFSET, [255, 0, 0]), (TOP_OFFSET, [0, 0, 255])]);
+        assert_eq!(&d[0..4], &[0x81, 255, 0, 0], "bottom slot");
+        assert_eq!(&d[4..8], &[0x81, 0, 0, 255], "top slot");
+        assert!(d[8..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn slots_that_do_not_fit_are_ignored() {
+        let d = data_packet_slots(&[(PACKET_SIZE - 1, [1, 2, 3]), (PACKET_SIZE, [4, 5, 6])]);
+        assert!(d.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn no_slots_is_an_empty_frame() {
+        assert!(data_packet_slots(&[]).iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn later_slots_overwrite_earlier_ones() {
+        let d = data_packet_slots(&[(BOTTOM_OFFSET, [1, 2, 3]), (BOTTOM_OFFSET, [4, 5, 6])]);
+        assert_eq!(&d[0..4], &[0x81, 4, 5, 6]);
     }
 }

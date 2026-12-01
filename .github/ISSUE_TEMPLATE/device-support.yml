@@ -1,0 +1,51 @@
+name: Device support
+description: Help Castlight support your HyperX microphone by sharing a probe report.
+title: "[Device] "
+labels: ["device-support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping! Run this in a terminal and follow the steps:
+
+        ```
+        castlight probe
+        ```
+
+        It prints a report and saves it as `castlight-probe-report.md`.
+        Paste that report into the "Probe report" field below.
+  - type: dropdown
+    id: model
+    attributes:
+      label: Mic model
+      description: Which HyperX microphone do you have?
+      options:
+        - QuadCast S
+        - QuadCast 2 S
+        - DuoCast
+        - QuadCast 2
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: finish
+    attributes:
+      label: Finish / colour
+      description: For example "black", "white", or "black with a red ring".
+      placeholder: Black
+  - type: textarea
+    id: report
+    attributes:
+      label: Probe report
+      description: Paste the full output of `castlight probe`.
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: anything-else
+    attributes:
+      label: Anything else?
+      description: Optional. Anything we should know, such as what the lights do in NGENUITY.
+      render: markdown
+    validations:
+      required: false

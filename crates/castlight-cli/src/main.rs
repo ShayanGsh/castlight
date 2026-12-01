@@ -1,6 +1,9 @@
 //! `castlight` command-line tool.
 
-use castlight_core::{device, Driver, HidApi, Lighting, Status, Support};
+mod hardware;
+
+use castlight_core::{device, probe, Driver, HidApi, Lighting, Status, Support};
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -11,15 +14,20 @@ castlight - control HyperX QuadCast 2 lighting
 USAGE:
     castlight set --top <0-100> --bottom <0-100> [--seconds <N>]
     castlight list
+    castlight probe
 
 Lighting only stays applied while `castlight set` keeps running.
-Without --seconds it runs until you press Ctrl+C.";
+Without --seconds it runs until you press Ctrl+C.
+
+`castlight probe` is a guided test that writes castlight-probe-report.md,
+ready to paste into a device-support issue.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("set") => cmd_set(&args[1..]),
         Some("list") => cmd_list(),
+        Some("probe") => cmd_probe(),
         Some("-h" | "--help" | "help") | None => {
             println!("{USAGE}");
             Ok(())
@@ -58,6 +66,42 @@ fn cmd_list() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+fn cmd_probe() -> Result<(), String> {
+    let mut hw = hardware::HidHardware::new().map_err(|e| e.to_string())?;
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    let report = probe::run(
+        &mut hw,
+        &mut input,
+        &mut out,
+        env!("CARGO_PKG_VERSION"),
+        &hardware::platform_description(),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let Some(report) = report else {
+        return Ok(());
+    };
+    let markdown = report.to_markdown();
+    std::fs::write(probe::REPORT_FILE, &markdown)
+        .map_err(|e| format!("could not write {}: {e}", probe::REPORT_FILE))?;
+
+    (|| -> io::Result<()> {
+        writeln!(out)?;
+        writeln!(out, "5. Report")?;
+        writeln!(out)?;
+        writeln!(out, "   Saved to {}.", probe::REPORT_FILE)?;
+        writeln!(out)?;
+        writeln!(out, "{markdown}")?;
+        writeln!(out, "{}", probe::OUTRO)?;
+        out.flush()
+    })()
+    .map_err(|e| e.to_string())
 }
 
 fn cmd_set(args: &[String]) -> Result<(), String> {

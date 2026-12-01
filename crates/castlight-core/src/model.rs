@@ -45,6 +45,16 @@ impl MicModel {
         }
     }
 
+    /// Whether this model is expected to speak the classic lighting protocol
+    /// in [`crate::protocol`] (`81 R G B` slots on interface 0). The QuadCast 2 S
+    /// uses a different, newer protocol instead.
+    pub const fn classic_protocol(self) -> bool {
+        match self {
+            MicModel::QuadCast2 | MicModel::QuadCastS | MicModel::DuoCast => true,
+            MicModel::QuadCast2S => false,
+        }
+    }
+
     /// Whether Castlight may open this model and send frames to it.
     pub const fn support(self) -> Support {
         match self {
@@ -156,6 +166,14 @@ mod tests {
             assert_eq!(model.name(), name);
             assert_eq!(model.support(), support);
         }
+    }
+
+    #[test]
+    fn only_the_quadcast_2s_skips_the_classic_protocol() {
+        for model in [MicModel::QuadCast2, MicModel::QuadCastS, MicModel::DuoCast] {
+            assert!(model.classic_protocol(), "{}", model.name());
+        }
+        assert!(!MicModel::QuadCast2S.classic_protocol());
     }
 
     #[test]

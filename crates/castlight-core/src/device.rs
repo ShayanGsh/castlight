@@ -3,12 +3,15 @@
 use crate::model::{MicModel, Support};
 use crate::protocol::{self, PACKET_SIZE};
 use hidapi::{HidApi, HidDevice};
+use std::ffi::CString;
 use std::fmt;
 
 #[derive(Debug)]
 pub enum Error {
     Hid(hidapi::HidError),
     NotFound,
+    /// A device path that cannot be represented as a C string.
+    BadPath,
 }
 
 impl fmt::Display for Error {
@@ -16,6 +19,7 @@ impl fmt::Display for Error {
         match self {
             Error::Hid(e) => write!(f, "HID error: {e}"),
             Error::NotFound => write!(f, "no supported microphone found"),
+            Error::BadPath => write!(f, "device path is not valid"),
         }
     }
 }
@@ -28,11 +32,16 @@ impl From<hidapi::HidError> for Error {
     }
 }
 
-/// Short description of a matching HID interface, for `castlight list`.
-#[derive(Debug, Clone)]
+/// Short description of a matching HID interface, for `castlight list` and
+/// `castlight probe`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub path: String,
+    pub vendor_id: u16,
+    pub product_id: u16,
     pub interface: i32,
+    pub usage_page: u16,
+    pub usage: u16,
     pub model: MicModel,
     pub product: Option<String>,
     pub serial: Option<String>,
@@ -60,6 +69,14 @@ impl Light {
     pub fn send_frame(&self, top: u8, bottom: u8) -> Result<(), Error> {
         self.send(&protocol::header_packet())?;
         self.send(&protocol::data_packet(top, bottom))?;
+        Ok(())
+    }
+
+    /// Send one frame built from a prepared data packet. The probe uses this to
+    /// send arbitrary colours to individual slots.
+    pub fn send_data_packet(&self, data: &[u8; PACKET_SIZE]) -> Result<(), Error> {
+        self.send(&protocol::header_packet())?;
+        self.send(data)?;
         Ok(())
     }
 
@@ -111,15 +128,52 @@ pub fn list(api: &mut HidApi) -> Result<Vec<DeviceInfo>, Error> {
             if !has_lighting_interface(model, d.interface_number()) {
                 return None;
             }
-            Some(DeviceInfo {
-                path: d.path().to_string_lossy().into_owned(),
-                interface: d.interface_number(),
-                model,
-                product: d.product_string().map(str::to_owned),
-                serial: d.serial_number().map(str::to_owned),
-            })
+            Some(info(d, model))
         })
         .collect())
+}
+
+/// Every HID interface of one recognised device, including interfaces that are
+/// not known to carry lighting. `castlight probe` uses this for its report.
+pub fn interfaces(
+    api: &mut HidApi,
+    vendor_id: u16,
+    product_id: u16,
+) -> Result<Vec<DeviceInfo>, Error> {
+    api.refresh_devices()?;
+    Ok(api
+        .device_list()
+        .filter(|d| d.vendor_id() == vendor_id && d.product_id() == product_id)
+        .filter_map(|d| {
+            let model = MicModel::from_ids(d.vendor_id(), d.product_id())?;
+            Some(info(d, model))
+        })
+        .collect())
+}
+
+/// Open one specific HID interface, found by [`list`] or [`interfaces`].
+pub fn open(api: &HidApi, path: &str, model: MicModel) -> Result<Light, Error> {
+    let c_path = CString::new(path).map_err(|_| Error::BadPath)?;
+    let dev = api.open_path(&c_path)?;
+    Ok(Light {
+        dev,
+        path: path.to_owned(),
+        model,
+    })
+}
+
+fn info(d: &hidapi::DeviceInfo, model: MicModel) -> DeviceInfo {
+    DeviceInfo {
+        path: d.path().to_string_lossy().into_owned(),
+        vendor_id: d.vendor_id(),
+        product_id: d.product_id(),
+        interface: d.interface_number(),
+        usage_page: d.usage_page(),
+        usage: d.usage(),
+        model,
+        product: d.product_string().map(str::to_owned),
+        serial: d.serial_number().map(str::to_owned),
+    }
 }
 
 /// Which interfaces can carry lighting reports.
