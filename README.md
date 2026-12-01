@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="design/banner.png" alt="Castlight: control your QuadCast 2 lights. No NGENUITY needed." width="100%">
+<img src="design/banner.png" alt="Castlight: control your HyperX mic's lights. No NGENUITY needed." width="100%">
 
 [![Latest release](https://img.shields.io/github/v/release/ShayanGsh/castlight?style=flat-square&color=ff7a3d)](https://github.com/ShayanGsh/castlight/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/ShayanGsh/castlight/total?style=flat-square&color=ffb347)](https://github.com/ShayanGsh/castlight/releases)
@@ -15,9 +15,10 @@
 
 </div>
 
-Dim the top light, switch off the bottom one, kill the wave effect, and get
-your FPS back. Castlight is a small tray app for the HyperX QuadCast 2 that
-replaces NGENUITY for lighting.
+Castlight is a small tray app that controls the lights on HyperX
+microphones, so you don't need NGENUITY running. Set each zone the way you
+like and it stays that way. The QuadCast 2 is supported today, with more
+mics on the way.
 
 ## Features
 

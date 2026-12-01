@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" fill="none" role="img" aria-label="Castlight — Control your QuadCast 2 lights. No NGENUITY needed.">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" fill="none" role="img" aria-label="Castlight — Control your HyperX mic's lights. No NGENUITY needed.">
   <title>Castlight</title>
   <defs>
     <!-- card frame -->
@@ -123,7 +123,7 @@
     <!-- wordmark -->
     <g font-family="Segoe UI, Inter, system-ui, sans-serif">
       <text x="304" y="156" font-size="72" font-weight="700" letter-spacing="-1.5" fill="#eceef3">Castlight</text>
-      <text x="304" y="206" font-size="26" font-weight="400" letter-spacing="0.1" fill="#9aa1ad">Control your QuadCast 2 lights. No NGENUITY needed.</text>
+      <text x="304" y="206" font-size="26" font-weight="400" letter-spacing="0.1" fill="#9aa1ad">Control your HyperX mic's lights. No NGENUITY needed.</text>
     </g>
   </g>
 </svg>
