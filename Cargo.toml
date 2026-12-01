@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/castlight-core", "crates/castlight-cli", "app/src-tauri"]
+members = [
+    "crates/castlight-core",
+    "crates/castlight-cli",
+    "crates/castlight-install",
+    "app/src-tauri",
+]
 
 [workspace.package]
 version = "0.1.0"

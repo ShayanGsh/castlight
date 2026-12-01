@@ -1,0 +1,651 @@
+//! Unit tests using an in-memory registry and temporary directories.
+//!
+//! Nothing here touches the real registry or the real profile folders.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use crate::engine::{
+    parse_cleanup_dir, stage_uninstall_relaunch, RUN_KEY, RUN_VALUE, STARTUP_APPROVED_ENABLED,
+    STARTUP_APPROVED_KEY, UNINSTALL_KEY,
+};
+use crate::env::{Env, Processes, Registry, Shortcuts};
+use crate::{
+    autostart_command, install_with, installed_version_with, uninstall_with, InstallOptions, Step,
+};
+
+// ---------------------------------------------------------------------------
+// Temporary roots and fake environment
+// ---------------------------------------------------------------------------
+
+struct TestRoot(PathBuf);
+
+impl Drop for TestRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
+
+/// Creates a unique root inside the workspace target directory. Keeping test
+/// files there honours the repository rule about not writing elsewhere.
+fn test_env() -> (TestRoot, FakeEnv) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/castlight-install-tests")
+        .join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT_TEST.fetch_add(1, Ordering::Relaxed)
+        ));
+    let _ = fs::remove_dir_all(&root);
+    for directory in ["local", "roaming", "desktop", "temp"] {
+        fs::create_dir_all(root.join(directory)).unwrap();
+    }
+
+    let setup_source = root.join("setup-source.exe");
+    fs::write(&setup_source, b"setup-binary").unwrap();
+
+    let env = FakeEnv {
+        local_app_data: root.join("local"),
+        app_data: root.join("roaming"),
+        desktop: root.join("desktop"),
+        temp: root.join("temp"),
+        current_exe: setup_source,
+        registry: MemoryRegistry::default(),
+        shortcuts: RecordingShortcuts::default(),
+        processes: FakeProcesses::default(),
+    };
+    (TestRoot(root), env)
+}
+
+struct FakeEnv {
+    local_app_data: PathBuf,
+    app_data: PathBuf,
+    desktop: PathBuf,
+    temp: PathBuf,
+    current_exe: PathBuf,
+    registry: MemoryRegistry,
+    shortcuts: RecordingShortcuts,
+    processes: FakeProcesses,
+}
+
+impl Env for FakeEnv {
+    fn local_app_data(&self) -> &Path {
+        &self.local_app_data
+    }
+    fn app_data(&self) -> &Path {
+        &self.app_data
+    }
+    fn desktop(&self) -> &Path {
+        &self.desktop
+    }
+    fn temp_dir(&self) -> &Path {
+        &self.temp
+    }
+    fn current_exe(&self) -> crate::Result<PathBuf> {
+        Ok(self.current_exe.clone())
+    }
+    fn registry(&mut self) -> &mut dyn Registry {
+        &mut self.registry
+    }
+    fn shortcuts(&mut self) -> &mut dyn Shortcuts {
+        &mut self.shortcuts
+    }
+    fn processes(&mut self) -> &mut dyn Processes {
+        &mut self.processes
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RegValue {
+    Sz(String),
+    Dword(u32),
+    Binary(Vec<u8>),
+}
+
+#[derive(Default)]
+struct MemoryRegistry {
+    keys: BTreeMap<String, BTreeMap<String, RegValue>>,
+}
+
+impl MemoryRegistry {
+    fn create_key(&mut self, key: &str) {
+        self.keys.entry(key.to_owned()).or_default();
+    }
+
+    fn string(&self, key: &str, name: &str) -> Option<&str> {
+        match self.keys.get(key)?.get(name)? {
+            RegValue::Sz(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn dword(&self, key: &str, name: &str) -> Option<u32> {
+        match self.keys.get(key)?.get(name)? {
+            RegValue::Dword(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn binary(&self, key: &str, name: &str) -> Option<&[u8]> {
+        match self.keys.get(key)?.get(name)? {
+            RegValue::Binary(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn has_key(&self, key: &str) -> bool {
+        self.keys.contains_key(key)
+    }
+
+    fn put(&mut self, key: &str, name: &str, value: RegValue) {
+        self.keys
+            .entry(key.to_owned())
+            .or_default()
+            .insert(name.to_owned(), value);
+    }
+}
+
+impl Registry for MemoryRegistry {
+    fn get_string(&mut self, key: &str, name: &str) -> crate::Result<Option<String>> {
+        Ok(self.string(key, name).map(str::to_owned))
+    }
+
+    fn set_string(&mut self, key: &str, name: &str, value: &str) -> crate::Result<()> {
+        self.put(key, name, RegValue::Sz(value.to_owned()));
+        Ok(())
+    }
+
+    fn get_u32(&mut self, key: &str, name: &str) -> crate::Result<Option<u32>> {
+        Ok(self.dword(key, name))
+    }
+
+    fn set_u32(&mut self, key: &str, name: &str, value: u32) -> crate::Result<()> {
+        self.put(key, name, RegValue::Dword(value));
+        Ok(())
+    }
+
+    fn get_bytes(&mut self, key: &str, name: &str) -> crate::Result<Option<Vec<u8>>> {
+        Ok(self.binary(key, name).map(<[u8]>::to_vec))
+    }
+
+    fn set_bytes(&mut self, key: &str, name: &str, value: &[u8]) -> crate::Result<()> {
+        self.put(key, name, RegValue::Binary(value.to_vec()));
+        Ok(())
+    }
+
+    fn delete_value(&mut self, key: &str, name: &str) -> crate::Result<()> {
+        if let Some(values) = self.keys.get_mut(key) {
+            values.remove(name);
+        }
+        Ok(())
+    }
+
+    fn delete_key(&mut self, key: &str) -> crate::Result<()> {
+        self.keys.remove(key);
+        let prefix = format!("{key}\\");
+        self.keys
+            .retain(|existing, _| !existing.starts_with(&prefix));
+        Ok(())
+    }
+
+    fn key_exists(&mut self, key: &str) -> crate::Result<bool> {
+        Ok(self.has_key(key))
+    }
+}
+
+#[derive(Default)]
+struct RecordingShortcuts {
+    created: Vec<CreatedLink>,
+}
+
+struct CreatedLink {
+    link: PathBuf,
+    target: PathBuf,
+    args: String,
+    working_dir: PathBuf,
+}
+
+impl Shortcuts for RecordingShortcuts {
+    fn create(
+        &mut self,
+        link: &Path,
+        target: &Path,
+        args: &str,
+        working_dir: &Path,
+    ) -> crate::Result<()> {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::write(link, b"stub .lnk").unwrap();
+        self.created.push(CreatedLink {
+            link: link.to_path_buf(),
+            target: target.to_path_buf(),
+            args: args.to_owned(),
+            working_dir: working_dir.to_path_buf(),
+        });
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeProcesses {
+    terminated: Vec<String>,
+    runs: Vec<(PathBuf, Vec<String>)>,
+    spawns: Vec<(PathBuf, Vec<String>)>,
+    dir_deletes: Vec<PathBuf>,
+    fail_runs: bool,
+}
+
+impl Processes for FakeProcesses {
+    fn terminate_by_name(&mut self, exe_name: &str, _timeout: Duration) -> crate::Result<()> {
+        self.terminated.push(exe_name.to_owned());
+        Ok(())
+    }
+
+    fn run(&mut self, exe: &Path, args: &[&str]) -> crate::Result<()> {
+        self.runs.push((
+            exe.to_path_buf(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        ));
+        if self.fail_runs {
+            Err(crate::Error::Process("simulated failure".to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn spawn_detached(&mut self, exe: &Path, args: &[&str]) -> crate::Result<()> {
+        self.spawns.push((
+            exe.to_path_buf(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        ));
+        Ok(())
+    }
+
+    fn schedule_dir_delete(&mut self, dir: &Path) -> crate::Result<()> {
+        self.dir_deletes.push(dir.to_path_buf());
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn options(start_with_windows: bool, desktop_shortcut: bool) -> InstallOptions {
+    InstallOptions {
+        start_with_windows,
+        desktop_shortcut,
+    }
+}
+
+fn install_dir(env: &FakeEnv) -> PathBuf {
+    env.local_app_data.join("Programs").join("Castlight")
+}
+
+fn app_exe(env: &FakeEnv) -> PathBuf {
+    install_dir(env).join("castlight-app.exe")
+}
+
+fn setup_exe(env: &FakeEnv) -> PathBuf {
+    install_dir(env).join("castlight-setup.exe")
+}
+
+fn start_menu_link(env: &FakeEnv) -> PathBuf {
+    env.app_data
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join("Castlight.lnk")
+}
+
+fn desktop_link(env: &FakeEnv) -> PathBuf {
+    env.desktop.join("Castlight.lnk")
+}
+
+fn settings_dir(env: &FakeEnv) -> PathBuf {
+    env.app_data.join("io.github.castlight")
+}
+
+fn create_settings(env: &FakeEnv) {
+    let settings = settings_dir(env);
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(settings.join("settings.json"), b"{\"top\":1}").unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Install
+// ---------------------------------------------------------------------------
+
+#[test]
+fn install_writes_app_setup_and_shortcuts() {
+    let (_root, mut env) = test_env();
+    let mut steps = Vec::new();
+
+    let info = install_with(
+        &mut env,
+        b"app-payload",
+        "1.2.3",
+        &options(true, true),
+        |step| steps.push(step),
+    )
+    .unwrap();
+
+    assert_eq!(fs::read(app_exe(&env)).unwrap(), b"app-payload");
+    assert_eq!(fs::read(setup_exe(&env)).unwrap(), b"setup-binary");
+    assert!(start_menu_link(&env).is_file());
+    assert!(desktop_link(&env).is_file());
+
+    assert_eq!(info.version, "1.2.3");
+    assert_eq!(info.install_dir, install_dir(&env));
+    assert_eq!(info.app_exe, app_exe(&env));
+    assert_eq!(info.setup_exe, setup_exe(&env));
+
+    assert_eq!(steps.last(), Some(&Step::Done));
+    assert!(steps.contains(&Step::WritingApp));
+    assert!(steps.contains(&Step::UpdatingRegistry));
+    assert_eq!(
+        env.processes.terminated,
+        vec!["castlight-app.exe".to_owned()]
+    );
+
+    assert_eq!(env.shortcuts.created.len(), 2);
+    let start_menu = &env.shortcuts.created[0];
+    assert_eq!(start_menu.link, start_menu_link(&env));
+    assert_eq!(start_menu.target, app_exe(&env));
+    assert_eq!(start_menu.args, "");
+    assert_eq!(start_menu.working_dir, install_dir(&env));
+}
+
+#[test]
+fn install_writes_uninstall_registry_entries() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", "2.0.1", &options(false, false), |_| {}).unwrap();
+
+    let dir = install_dir(&env).display().to_string();
+    let app = app_exe(&env).display().to_string();
+    let setup = setup_exe(&env).display().to_string();
+    let uninstall = format!("\"{setup}\" --uninstall");
+    let quiet_uninstall = format!("\"{setup}\" --uninstall --quiet");
+
+    let registry = &env.registry;
+    assert_eq!(
+        registry.string(UNINSTALL_KEY, "DisplayName"),
+        Some("Castlight")
+    );
+    assert_eq!(
+        registry.string(UNINSTALL_KEY, "DisplayVersion"),
+        Some("2.0.1")
+    );
+    assert_eq!(
+        registry.string(UNINSTALL_KEY, "Publisher"),
+        Some("Castlight contributors")
+    );
+    assert_eq!(
+        registry.string(UNINSTALL_KEY, "DisplayIcon"),
+        Some(app.as_str())
+    );
+    assert_eq!(
+        registry.string(UNINSTALL_KEY, "InstallLocation"),
+        Some(dir.as_str())
+    );
+    assert_eq!(
+        registry.string(UNINSTALL_KEY, "UninstallString"),
+        Some(uninstall.as_str())
+    );
+    assert_eq!(
+        registry.string(UNINSTALL_KEY, "QuietUninstallString"),
+        Some(quiet_uninstall.as_str())
+    );
+    assert_eq!(registry.dword(UNINSTALL_KEY, "NoModify"), Some(1));
+    assert_eq!(registry.dword(UNINSTALL_KEY, "NoRepair"), Some(1));
+    assert_eq!(registry.dword(UNINSTALL_KEY, "EstimatedSize"), Some(1));
+}
+
+#[test]
+fn autostart_run_value_matches_the_plugin_format() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+
+    let expected = format!("{} --minimized", app_exe(&env).display());
+    assert_eq!(
+        env.registry.string(RUN_KEY, RUN_VALUE),
+        Some(expected.as_str())
+    );
+    assert_eq!(autostart_command(&app_exe(&env)), expected);
+    // `auto-launch` writes `format!("{} {}", app_path, args.join(" "))`: no quotes.
+    assert!(!expected.contains('"'));
+
+    let spaced =
+        Path::new(r"C:\Users\Some Name\AppData\Local\Programs\Castlight\castlight-app.exe");
+    let command = autostart_command(spaced);
+    assert_eq!(
+        command,
+        r"C:\Users\Some Name\AppData\Local\Programs\Castlight\castlight-app.exe --minimized"
+    );
+    assert!(!command.contains('"'));
+}
+
+#[test]
+fn reinstall_without_autostart_removes_the_run_value() {
+    let (_root, mut env) = test_env();
+
+    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+    assert!(env.registry.string(RUN_KEY, RUN_VALUE).is_some());
+
+    install_with(&mut env, b"x", "2", &options(false, false), |_| {}).unwrap();
+    assert_eq!(env.registry.string(RUN_KEY, RUN_VALUE), None);
+}
+
+#[test]
+fn install_writes_startup_approved_only_when_the_key_exists() {
+    let (_root, mut env) = test_env();
+    env.registry.create_key(STARTUP_APPROVED_KEY);
+
+    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+    assert_eq!(
+        env.registry.binary(STARTUP_APPROVED_KEY, RUN_VALUE),
+        Some(&STARTUP_APPROVED_ENABLED[..])
+    );
+}
+
+#[test]
+fn install_does_not_create_the_startup_approved_key() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", "1", &options(true, false), |_| {}).unwrap();
+    assert!(!env.registry.has_key(STARTUP_APPROVED_KEY));
+    assert!(env.registry.string(RUN_KEY, RUN_VALUE).is_some());
+}
+
+#[test]
+fn reinstall_overwrites_files_and_keeps_settings() {
+    let (_root, mut env) = test_env();
+    create_settings(&env);
+
+    install_with(
+        &mut env,
+        b"version-one",
+        "1.0.0",
+        &options(true, true),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(fs::read(app_exe(&env)).unwrap(), b"version-one");
+
+    install_with(
+        &mut env,
+        b"version-two-is-longer",
+        "2.0.0",
+        &options(true, true),
+        |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(fs::read(app_exe(&env)).unwrap(), b"version-two-is-longer");
+    assert!(settings_dir(&env).join("settings.json").is_file());
+    assert_eq!(
+        env.registry.string(UNINSTALL_KEY, "DisplayVersion"),
+        Some("2.0.0")
+    );
+    assert!(env.registry.string(RUN_KEY, RUN_VALUE).is_some());
+}
+
+#[test]
+fn desktop_shortcut_is_removed_when_not_requested() {
+    let (_root, mut env) = test_env();
+
+    install_with(&mut env, b"x", "1", &options(false, true), |_| {}).unwrap();
+    assert!(desktop_link(&env).is_file());
+
+    install_with(&mut env, b"x", "1", &options(false, false), |_| {}).unwrap();
+    assert!(!desktop_link(&env).exists());
+    assert!(start_menu_link(&env).is_file());
+    assert_eq!(
+        env.shortcuts
+            .created
+            .iter()
+            .filter(|link| link.link == desktop_link(&env))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn old_nsis_uninstaller_is_run_silently_and_errors_are_ignored() {
+    let (_root, mut env) = test_env();
+    let old_uninstaller = env.local_app_data.join("Castlight").join("uninstall.exe");
+    fs::create_dir_all(old_uninstaller.parent().unwrap()).unwrap();
+    fs::write(&old_uninstaller, b"nsis").unwrap();
+    env.processes.fail_runs = true;
+
+    install_with(&mut env, b"new-app", "2", &options(false, false), |_| {}).unwrap();
+
+    assert_eq!(env.processes.runs.len(), 1);
+    assert_eq!(env.processes.runs[0].0, old_uninstaller);
+    assert_eq!(env.processes.runs[0].1, vec!["/S".to_owned()]);
+    assert_eq!(fs::read(app_exe(&env)).unwrap(), b"new-app");
+}
+
+#[test]
+fn installed_version_reads_the_uninstall_key() {
+    let (_root, mut env) = test_env();
+    assert_eq!(installed_version_with(&mut env), None);
+
+    install_with(&mut env, b"x", "3.4.5", &options(false, false), |_| {}).unwrap();
+    assert_eq!(installed_version_with(&mut env).as_deref(), Some("3.4.5"));
+
+    env.registry.delete_key(UNINSTALL_KEY).unwrap();
+    assert_eq!(installed_version_with(&mut env), None);
+}
+
+// ---------------------------------------------------------------------------
+// Uninstall
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uninstall_keeps_settings_by_default() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", "1", &options(true, true), |_| {}).unwrap();
+    create_settings(&env);
+
+    let mut steps = Vec::new();
+    uninstall_with(&mut env, false, None, |step| steps.push(step)).unwrap();
+
+    assert!(!app_exe(&env).exists());
+    assert!(!setup_exe(&env).exists());
+    assert!(!install_dir(&env).exists());
+    assert!(!start_menu_link(&env).exists());
+    assert!(!desktop_link(&env).exists());
+    assert_eq!(env.registry.string(RUN_KEY, RUN_VALUE), None);
+    assert_eq!(env.registry.binary(STARTUP_APPROVED_KEY, RUN_VALUE), None);
+    assert!(!env.registry.has_key(UNINSTALL_KEY));
+    assert!(settings_dir(&env).join("settings.json").is_file());
+
+    assert_eq!(steps.last(), Some(&Step::Done));
+    assert!(env
+        .processes
+        .terminated
+        .contains(&"castlight-app.exe".to_owned()));
+}
+
+#[test]
+fn uninstall_removes_settings_when_asked() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", "1", &options(false, false), |_| {}).unwrap();
+    create_settings(&env);
+
+    uninstall_with(&mut env, true, None, |_| {}).unwrap();
+
+    assert!(!settings_dir(&env).exists());
+}
+
+#[test]
+fn uninstall_schedules_cleanup_of_the_temp_directory() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", "1", &options(false, false), |_| {}).unwrap();
+
+    let cleanup = env.temp.join("Castlight-Uninstall-1234");
+    uninstall_with(&mut env, false, Some(&cleanup), |_| {}).unwrap();
+
+    assert_eq!(env.processes.dir_deletes, vec![cleanup]);
+}
+
+// ---------------------------------------------------------------------------
+// Relaunch helper and argument parsing
+// ---------------------------------------------------------------------------
+
+#[test]
+fn relaunch_copies_setup_to_temp_and_passes_cleanup_dir() {
+    let (_root, mut env) = test_env();
+    let source = fs::read(&env.current_exe).unwrap();
+    let original = vec![OsString::from("--uninstall"), OsString::from("--quiet")];
+
+    let dir = stage_uninstall_relaunch(&mut env, &original).unwrap();
+
+    assert!(dir.starts_with(&env.temp));
+    let executable = dir.join("castlight-setup.exe");
+    assert_eq!(fs::read(&executable).unwrap(), source);
+
+    let (spawned_exe, spawned_args) = &env.processes.spawns[0];
+    assert_eq!(spawned_exe, &executable);
+    assert_eq!(
+        spawned_args
+            .iter()
+            .filter(|arg| *arg == "--uninstall")
+            .count(),
+        1
+    );
+    assert!(spawned_args.contains(&"--quiet".to_owned()));
+    let index = spawned_args
+        .iter()
+        .position(|arg| arg == "--cleanup-dir")
+        .unwrap();
+    assert_eq!(spawned_args[index + 1], dir.display().to_string());
+}
+
+#[test]
+fn cleanup_dir_argument_is_parsed() {
+    let args = [
+        OsString::from("--uninstall"),
+        OsString::from("--cleanup-dir"),
+        OsString::from(r"C:\Temp\Castlight-Uninstall-1"),
+        OsString::from("--quiet"),
+    ];
+    assert_eq!(
+        parse_cleanup_dir(args.into_iter()),
+        Some(PathBuf::from(r"C:\Temp\Castlight-Uninstall-1"))
+    );
+    assert_eq!(
+        parse_cleanup_dir([OsString::from("--quiet")].into_iter()),
+        None
+    );
+    assert_eq!(
+        parse_cleanup_dir([OsString::from("--cleanup-dir")].into_iter()),
+        None
+    );
+}
