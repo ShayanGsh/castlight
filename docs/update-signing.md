@@ -38,7 +38,7 @@ still says `PLACEHOLDER`.
 ## 3. Upload the private key as a repository secret
 
 ```powershell
-gh secret set CASTLIGHT_UPDATE_KEY --repo ShayanGsh/castlight < $env:USERPROFILE\castlight-update-key.txt
+Get-Content "$env:USERPROFILE\castlight-update-key.txt" -Raw | gh secret set CASTLIGHT_UPDATE_KEY --repo ShayanGsh/castlight
 ```
 
 Then back the key file up somewhere safe (password manager or offline media).
