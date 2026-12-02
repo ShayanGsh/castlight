@@ -31,6 +31,7 @@ mics on the way.
 | 🪶 **Stays out of the way** | Lives in the tray. Closing the window doesn't quit it. |
 | 🚀 **Start with Windows** | Starts hidden when you log in and sets your lights right away. |
 | 🔇 **Mute still works** | The mic's own mute light keeps working like it always did. |
+| 🔄 **Automatic updates** | Checks once a day. Every update is signature-checked before it runs. You can turn it off. |
 | ⌨️ **Command line too** | `castlight.exe` if you'd rather script it. |
 
 ## Why I made this
@@ -99,11 +100,11 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 | --- | --- |
 | Per-zone brightness, tray, start with Windows | ✅ Done |
 | Command-line version | ✅ Done |
-| App preview that looks and lights up like your real mic | ✅ Done, in the next release |
-| A new look for the app | ✅ Done, in the next release |
-| Low memory in the tray (about 7 MB with the window closed) | ✅ Done, in the next release |
-| Our own installer with a modern, animated setup | ✅ Done, in the next release |
-| Automatic updates, signature-checked | ✅ Done, in the next release |
+| App preview that looks and lights up like your real mic | ✅ Done |
+| A new look for the app | ✅ Done |
+| Low memory in the tray (about 7 MB with the window closed) | ✅ Done |
+| Our own installer with a modern, animated setup | ✅ Done |
+| Automatic updates, signature-checked | ✅ Done |
 | QuadCast S, QuadCast 2 S and DuoCast | Needs testers |
 | Effects: breathing, pulse, blink, adjustable wave | 📋 Planned |
 | Lights that react to your voice | 📋 Planned |
@@ -118,6 +119,7 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 castlight set --top 15 --bottom 0               # runs until Ctrl+C
 castlight set --top 15 --bottom 0 --seconds 30
 castlight list                                  # show connected mics
+castlight probe                                 # guided test for an unsupported mic
 ```
 
 The lights only hold while `castlight set` is running (see below for why).
@@ -152,7 +154,9 @@ manifest conflict MinGW would otherwise cause.
 | `crates/castlight-core` | The USB protocol and the background thread |
 | `crates/castlight-cli` | The `castlight` command |
 | `crates/castlight-install` | The installer's install and uninstall logic |
+| `crates/castlight-sign` | Update signing and verification |
 | `app` | The tray app (Tauri 2, Svelte 5, Tailwind) |
+| `installer` | The setup app |
 | `design` | Icon, banner, design tokens and the visual language |
 
 </details>
