@@ -13,13 +13,13 @@
 
 <br>
 
-<img src="design/screenshot.png" alt="The Castlight window: a lit QuadCast 2 preview with sliders for the top and bottom lights" width="380">
+<img src="design/screenshot.png" alt="The Castlight window: Brightness and Effects tabs, a lit QuadCast 2 preview and sliders for the top and bottom lights" width="380">
 
 </div>
 
 Castlight is a small tray app that controls the lights on HyperX
-microphones, so you don't need NGENUITY running. Set each zone the way you
-like and it stays that way. The QuadCast 2 is supported today, with more
+microphones, so you don't need NGENUITY running. Give each zone a brightness or an
+effect and it stays that way. The QuadCast 2 is supported today, with more
 mics on the way.
 
 ## Features
@@ -107,7 +107,7 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 | Our own installer with a modern, animated setup | ✅ Done |
 | Automatic updates, signature-checked | ✅ Done |
 | QuadCast S, QuadCast 2 S and DuoCast | Needs testers |
-| Effects: breathing, pulse, blink, heartbeat, flicker, lightning | ✅ Done, in the next release |
+| Effects: breathing, pulse, blink, heartbeat, flicker, lightning | ✅ Done |
 | Lights that react to your voice | 📋 Planned |
 | Presets you can switch from the tray | 📋 Planned |
 | Linux and macOS | 📋 Planned |
