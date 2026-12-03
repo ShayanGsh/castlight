@@ -80,7 +80,11 @@ pub enum SpawnOutcome {
 pub trait Processes {
     /// Terminates every process whose executable file name is `exe_name`
     /// (case-insensitive), then waits up to `timeout` for them to exit.
-    fn terminate_by_name(&mut self, exe_name: &str, timeout: Duration) -> Result<()>;
+    ///
+    /// Returns `true` when no process with that name is left running, and
+    /// `false` when a process could not be opened or was still running at the
+    /// deadline.
+    fn terminate_by_name(&mut self, exe_name: &str, timeout: Duration) -> Result<bool>;
     /// Runs `exe` with `args` and waits for it to finish.
     ///
     /// Returns an error when the process exits with a non-zero status.

@@ -15,10 +15,11 @@
 //! # Autostart
 //!
 //! The app uses `tauri-plugin-autostart`, which on Windows writes the value
-//! `Castlight` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-//! with data `<path to castlight-app.exe> --minimized` (the executable path is
-//! deliberately not quoted, matching `auto-launch`'s output). This crate writes
-//! exactly the same value so the installer and the tray checkbox agree.
+//! `Castlight` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+//! This crate writes the same value name with a quoted executable path so it
+//! works when the path contains spaces; the plugin only checks that the value
+//! exists (and that Task Manager has not disabled it), so both forms are
+//! recognised by the installer and the tray checkbox alike.
 
 #![warn(missing_docs)]
 

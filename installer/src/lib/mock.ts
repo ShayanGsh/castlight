@@ -67,9 +67,9 @@ const INSTALL_STEPS: readonly Step[] = [
 const UNINSTALL_STEPS: readonly Step[] = [
   ["Closing Castlight", 10],
   ["Updating shortcuts", 25],
-  ["Updating the registry", 45],
-  ["Removing files", 70],
-  ["Removing settings", 85],
+  ["Removing files", 50],
+  ["Removing settings", 65],
+  ["Updating the registry", 85],
   ["Cleaning up", 95],
 ];
 
@@ -151,6 +151,8 @@ export async function get_info(): Promise<Info> {
     payload_size: 4_512_384,
     dev_build: false,
     app_running: false,
+    start_with_windows: true,
+    desktop_shortcut: false,
   };
   switch (scenario) {
     case "update":
@@ -159,6 +161,8 @@ export async function get_info(): Promise<Info> {
         mode: "update",
         installed_version: INSTALLED,
         install_kind: "update",
+        start_with_windows: false,
+        desktop_shortcut: true,
       };
     case "reinstall":
       return {
@@ -166,6 +170,8 @@ export async function get_info(): Promise<Info> {
         mode: "update",
         installed_version: VERSION,
         install_kind: "reinstall",
+        start_with_windows: false,
+        desktop_shortcut: true,
       };
     case "downgrade":
       return {

@@ -6,22 +6,71 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Least privilege by default. Only the final `publish` job gets write access, so
+# dependency installs and builds never run with a writable token.
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
-    name: Windows release
+  verify:
+    name: Verify
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Check version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: node tools/check-version.mjs "$GITHUB_REF_NAME"
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            app/pnpm-lock.yaml
+            installer/pnpm-lock.yaml
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: |
+          pnpm -C app install --frozen-lockfile
+          pnpm -C installer install --frozen-lockfile
+
+      - name: Build frontend
+        run: pnpm -C app build
+
+      - name: Build installer frontend
+        run: pnpm -C installer build
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  build:
+    name: Windows build
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # windows-latest defaults to the MSVC toolchain, which links
       # WebView2Loader statically; the setup's build.rs embeds the loader only
@@ -131,13 +180,54 @@ jobs:
           cp target/release/castlight.exe "release-assets/castlight-$VERSION.exe"
           ls -l release-assets
 
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [verify, build]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      # The signer is compiled from this job's own checkout rather than taken
+      # from a `build` artifact, so a tampered build step cannot substitute a
+      # binary that would read the private key.
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      # No build cache here: caches are writable by the other jobs, and this
+      # binary runs with the signing key.
+      - name: Build signing tool
+        run: cargo build --release --locked -p castlight-sign
+
+      - name: Check signing tool
+        shell: bash
+        run: |
+          if [ ! -f target/release/castlight-sign.exe ]; then
+            echo "::error::the signing tool was not built from source"
+            exit 1
+          fi
+
       # The app only installs a setup whose .sig verifies against the public
       # key committed in crates/castlight-sign/update-public-key.txt.
       - name: Check update signing key
-        id: signing
         shell: bash
-        env:
-          CASTLIGHT_UPDATE_KEY: ${{ secrets.CASTLIGHT_UPDATE_KEY }}
         run: |
           pubkey_file=crates/castlight-sign/update-public-key.txt
           if [ ! -f "$pubkey_file" ]; then
@@ -149,6 +239,15 @@ jobs:
             echo "::error::$pubkey_file still contains PLACEHOLDER; generate an update signing key first"
             exit 1
           fi
+
+      # The only step with the private key in its environment.
+      - name: Sign setup
+        id: sign
+        shell: bash
+        env:
+          CASTLIGHT_UPDATE_KEY: ${{ secrets.CASTLIGHT_UPDATE_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
           if [ -z "$CASTLIGHT_UPDATE_KEY" ]; then
             if [ "${{ github.event_name }}" = "push" ]; then
               echo "::error::CASTLIGHT_UPDATE_KEY is not set; refusing to publish an unsigned release"
@@ -156,28 +255,20 @@ jobs:
             fi
             echo "::warning::CASTLIGHT_UPDATE_KEY is not set; skipping update signing for this dry run"
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-
-      - name: Sign setup
-        if: steps.signing.outputs.enabled == 'true'
-        shell: bash
-        env:
-          CASTLIGHT_UPDATE_KEY: ${{ secrets.CASTLIGHT_UPDATE_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          cargo run --release -p castlight-sign -- sign "release-assets/Castlight-Setup-$VERSION.exe"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          target/release/castlight-sign.exe sign "release-assets/Castlight-Setup-$VERSION.exe"
           test -s "release-assets/Castlight-Setup-$VERSION.exe.sig"
 
       - name: Verify setup signature
-        if: steps.signing.outputs.enabled == 'true'
+        if: steps.sign.outputs.enabled == 'true'
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           pubkey=$(tr -d '[:space:]' < crates/castlight-sign/update-public-key.txt)
-          cargo run --release -p castlight-sign -- verify "release-assets/Castlight-Setup-$VERSION.exe" --pubkey "$pubkey"
+          target/release/castlight-sign.exe verify "release-assets/Castlight-Setup-$VERSION.exe" --pubkey "$pubkey"
 
       - name: Create SHA256SUMS.txt
         shell: bash
@@ -205,7 +296,7 @@ jobs:
         if: github.event_name == 'push'
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           if ! awk -v ver="$VERSION" '
             /^## / {
@@ -232,11 +323,22 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --draft \
-            --title "Castlight ${{ steps.version.outputs.version }}" \
-            --notes-file release-notes.md
+          # Re-running a tag build must not fail because the draft already
+          # exists: reuse it and let the upload step clobber its assets.
+          state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null) || state=missing
+          if [ "$state" = "true" ]; then
+            echo "draft release $GITHUB_REF_NAME already exists; reusing it"
+          elif [ "$state" = "missing" ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              --draft \
+              --title "Castlight $VERSION" \
+              --notes-file release-notes.md
+          else
+            echo "::error::release $GITHUB_REF_NAME already exists and is not a draft"
+            exit 1
+          fi
 
       - name: Upload release assets
         if: github.event_name == 'push'
@@ -249,7 +351,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: castlight-${{ steps.version.outputs.version }}
+          name: castlight-${{ needs.build.outputs.version }}
           path: |
             release-assets/*
             SHA256SUMS.txt

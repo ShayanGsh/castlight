@@ -117,6 +117,12 @@
   async function load() {
     try {
       info = await api.getInfo();
+      // An update or reinstall must show the choices that are in effect now;
+      // a fresh install keeps the defaults above.
+      if (info.installed_version) {
+        startWithWindows = info.start_with_windows;
+        desktopShortcut = info.desktop_shortcut;
+      }
       view = info.mode === "uninstall" ? "confirm-uninstall" : "welcome";
 
       const auto = await api.autoRun();

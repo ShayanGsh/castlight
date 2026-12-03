@@ -109,6 +109,11 @@ pub fn sync_update(app: &AppHandle, status: &UpdateStatus) {
     set_update(app, version);
 }
 
+/// Takes the update item out of the tray while an install is running.
+pub fn hide_update(app: &AppHandle) {
+    set_update(app, None);
+}
+
 fn set_update(app: &AppHandle, version: Option<&str>) {
     let Some(state) = app.try_state::<UpdateMenu>() else {
         return;

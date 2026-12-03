@@ -53,6 +53,16 @@ attestation (both include the `.sig`). A missing `CASTLIGHT_UPDATE_KEY` fails
 the tag build; a `workflow_dispatch` run skips signing with a warning so dry
 runs still work.
 
+Publishing runs in two stages. The `verify` job (formatting, clippy, tests and
+the version check) must pass first. The `build` job then compiles the app, CLI
+and setup with read-only credentials, and a separate `publish` job — the only
+one with `contents: write`, `id-token: write`, `attestations: write` and
+`CASTLIGHT_UPDATE_KEY` — downloads those artifacts, compiles the signing tool
+from its own checkout (never from a `build` artifact, so a tampered build
+cannot hand the key to a swapped binary), signs, verifies, checksums, attests
+and creates the draft release. Re-running a tag build reuses an existing draft
+and clobbers its assets.
+
 ## If the key leaks
 
 1. Generate a new key pair and commit the new public key.

@@ -211,19 +211,33 @@ mod imp {
         Ok(ids)
     }
 
+    /// Builds the detached `cmd.exe` script that removes `dir`.
+    ///
+    /// The folder may still be locked by the process that is exiting, so the
+    /// delete is retried a few times with a short pause between attempts.
+    pub(crate) fn cleanup_script(dir: &Path) -> String {
+        let path = dir.display();
+        format!(
+            "for /L %i in (1,1,5) do @(rmdir /s /q \"{path}\" 2>nul & \
+             if not exist \"{path}\" exit /b 0 & ping -n 2 127.0.0.1 >nul)"
+        )
+    }
+
     impl Processes for PlatformProcesses {
-        fn terminate_by_name(&mut self, exe_name: &str, timeout: Duration) -> Result<()> {
+        fn terminate_by_name(&mut self, exe_name: &str, timeout: Duration) -> Result<bool> {
             let ids = find_process_ids(exe_name)?;
             if ids.is_empty() {
-                return Ok(());
+                return Ok(true);
             }
 
             let mut handles = Vec::with_capacity(ids.len());
+            let mut all_exited = true;
             for id in ids {
                 // SAFETY: a process id from the snapshot is passed to
                 // OpenProcess; the handle is closed below.
                 let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, id) };
                 if handle.is_null() {
+                    all_exited = false;
                     continue;
                 }
                 // SAFETY: `handle` was just opened with PROCESS_TERMINATE.
@@ -236,14 +250,17 @@ mod imp {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 let millis = remaining.as_millis().min(u32::MAX as u128) as u32;
                 // SAFETY: `handle` was opened with PROCESS_SYNCHRONIZE.
-                unsafe { WaitForSingleObject(*handle, millis) };
+                let wait = unsafe { WaitForSingleObject(*handle, millis) };
+                if wait != WAIT_OBJECT_0 {
+                    all_exited = false;
+                }
             }
 
             for handle in handles {
                 // SAFETY: every handle in `handles` is owned by this function.
                 unsafe { CloseHandle(handle) };
             }
-            Ok(())
+            Ok(all_exited)
         }
 
         fn run(&mut self, exe: &Path, args: &[&str]) -> Result<()> {
@@ -338,13 +355,9 @@ mod imp {
 
         fn schedule_dir_delete(&mut self, dir: &Path) -> Result<()> {
             let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"));
-            let script = format!(
-                "ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"",
-                dir.display()
-            );
             let mut command = Command::new(comspec);
             command.arg("/c");
-            command.raw_arg(script);
+            command.raw_arg(cleanup_script(dir));
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -416,7 +429,7 @@ mod imp {
     pub struct PlatformProcesses;
 
     impl Processes for PlatformProcesses {
-        fn terminate_by_name(&mut self, _exe_name: &str, _timeout: Duration) -> Result<()> {
+        fn terminate_by_name(&mut self, _exe_name: &str, _timeout: Duration) -> Result<bool> {
             Err(Error::Unsupported)
         }
         fn run(&mut self, _exe: &Path, _args: &[&str]) -> Result<()> {
@@ -439,4 +452,6 @@ mod imp {
     }
 }
 
+#[cfg(all(windows, test))]
+pub(crate) use imp::cleanup_script;
 pub use imp::{PlatformProcesses, PlatformRegistry, PlatformShortcuts};

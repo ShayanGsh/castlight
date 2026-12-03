@@ -17,6 +17,8 @@ pub const APP_EXE_NAME: &str = "castlight-app.exe";
 pub const WEBVIEW2_LOADER_NAME: &str = "WebView2Loader.dll";
 const SETUP_EXE: &str = "castlight-setup.exe";
 const MINIMIZED_ARG: &str = "--minimized";
+/// Name prefix of the setup's own temporary uninstall folder.
+const UNINSTALL_TEMP_PREFIX: &str = "Castlight-Uninstall-";
 /// How long the old NSIS uninstaller may take before the install continues.
 const OLD_UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -146,11 +148,13 @@ pub fn install_with(
     mut progress: impl FnMut(Step),
 ) -> Result<InstallInfo> {
     progress(Step::ClosingApp);
-    if let Err(e) = env
+    match env
         .processes()
         .terminate_by_name(APP_EXE_NAME, Duration::from_secs(5))
     {
-        eprintln!("castlight-install: could not close {APP_EXE_NAME}: {e}");
+        Ok(true) => {}
+        Ok(false) => eprintln!("castlight-install: {APP_EXE_NAME} is still running"),
+        Err(e) => eprintln!("castlight-install: could not close {APP_EXE_NAME}: {e}"),
     }
 
     progress(Step::RemovingOldInstall);
@@ -169,7 +173,12 @@ pub fn install_with(
 
     progress(Step::WritingUninstaller);
     let setup = setup_exe(env);
-    copy_atomic(&env.current_exe()?, &setup)?;
+    let source = env.current_exe()?;
+    // An update can be started from the installed copy of the setup itself;
+    // copying a file over itself would fail halfway through the install.
+    if !same_existing_file(&source, &setup) {
+        copy_atomic(&source, &setup)?;
+    }
 
     progress(Step::UpdatingShortcuts);
     let menu_link = start_menu_link(env);
@@ -214,9 +223,15 @@ pub fn install_with(
         let registry = env.registry();
         registry.set_string(RUN_KEY, RUN_VALUE, &command)?;
         // The plugin only touches the Task Manager override when the key
-        // already exists; do the same.
+        // already exists; do the same. A value the user disabled in Task
+        // Manager must stay disabled across an update.
         if registry.key_exists(STARTUP_APPROVED_KEY)? {
-            registry.set_bytes(STARTUP_APPROVED_KEY, RUN_VALUE, &STARTUP_APPROVED_ENABLED)?;
+            let disabled = registry
+                .get_bytes(STARTUP_APPROVED_KEY, RUN_VALUE)?
+                .is_some_and(|value| startup_approved_disabled(&value));
+            if !disabled {
+                registry.set_bytes(STARTUP_APPROVED_KEY, RUN_VALUE, &STARTUP_APPROVED_ENABLED)?;
+            }
         }
     } else {
         env.registry().delete_value(RUN_KEY, RUN_VALUE)?;
@@ -352,22 +367,33 @@ pub fn uninstall_with(
 ) -> Result<()> {
     log_step(env, "uninstalling Castlight");
     progress(Step::ClosingApp);
-    if let Err(e) = env
+    let closed = match env
         .processes()
         .terminate_by_name(APP_EXE_NAME, Duration::from_secs(5))
     {
-        eprintln!("castlight-install: could not close {APP_EXE_NAME}: {e}");
+        Ok(closed) => closed,
+        Err(e) => {
+            eprintln!("castlight-install: could not close {APP_EXE_NAME}: {e}");
+            false
+        }
+    };
+    if !closed {
+        // Leave the files and the uninstall entry alone so Settings can retry
+        // once the user has closed the app.
+        if let Some(dir) = cleanup_dir {
+            let _ = schedule_cleanup(env, dir);
+        }
+        let message = format!("{APP_EXE_NAME} is still running; close it and try again");
+        log_step(env, &format!("uninstall stopped: {message}"));
+        return Err(Error::Process(message));
     }
 
     progress(Step::UpdatingShortcuts);
     remove_file_if_exists(&start_menu_link(env))?;
     remove_file_if_exists(&desktop_link(env))?;
 
-    progress(Step::UpdatingRegistry);
-    // Keep going when a deletion fails: the remaining steps still make the
-    // machine cleaner, and the failure is reported once they are done.
-    let registry_error = delete_registry_entries(env).err();
-
+    // Files first: the uninstall entry is what lets the user retry from
+    // Settings, so it must only disappear once the app files are gone.
     progress(Step::RemovingFiles);
     remove_file_if_exists(&app_exe(env))?;
     if let Err(e) = remove_file_if_exists(&webview2_loader_path(env)) {
@@ -401,9 +427,14 @@ pub fn uninstall_with(
         remove_dir_all_if_exists(&settings_dir(env))?;
     }
 
+    progress(Step::UpdatingRegistry);
+    // Keep going when a deletion fails: the remaining steps still make the
+    // machine cleaner, and the failure is reported once they are done.
+    let registry_error = delete_registry_entries(env).err();
+
     if let Some(dir) = cleanup_dir {
         progress(Step::SchedulingCleanup);
-        env.processes().schedule_dir_delete(dir)?;
+        schedule_cleanup(env, dir)?;
     }
 
     // Report the registry failure only now, so the rest of the uninstall has
@@ -414,6 +445,27 @@ pub fn uninstall_with(
         return Err(error);
     }
     verify_registry_removed(env)?;
+
+    // An in-place uninstall cannot delete the setup it is running from. Now
+    // that the registry is clean, schedule the install folder after this
+    // process exits.
+    if let Ok(current) = env.current_exe() {
+        if same_existing_file(&current, &setup) && dir.exists() {
+            match env.processes().schedule_dir_delete(&dir) {
+                Ok(()) => log_step(
+                    env,
+                    &format!("scheduled deletion of the install folder {}", dir.display()),
+                ),
+                Err(error) => log_step(
+                    env,
+                    &format!(
+                        "could not schedule deletion of the install folder {}: {error}",
+                        dir.display()
+                    ),
+                ),
+            }
+        }
+    }
 
     log_step(env, "uninstall finished");
     progress(Step::Done);
@@ -676,7 +728,7 @@ fn schedule_install_dir_cleanup(env: &mut dyn Env) {
 /// The directory that holds the temporary uninstaller.
 fn uninstall_temp_dir(env: &dyn Env) -> PathBuf {
     env.temp_dir()
-        .join(format!("Castlight-Uninstall-{}", std::process::id()))
+        .join(format!("{UNINSTALL_TEMP_PREFIX}{}", std::process::id()))
 }
 
 /// What [`stage_uninstall_relaunch`] prepared and how the copy behaved.
@@ -790,11 +842,21 @@ fn log_step(env: &dyn Env, message: &str) {
     let _ = writeln!(file, "[{stamp} pid {}] {message}", std::process::id());
 }
 
-/// The exact command line stored in the `Run` value by
-/// `tauri-plugin-autostart` (`auto-launch` formats it as
-/// `"<exe> <args joined by spaces>"`, without quoting the executable).
+/// The command line stored in the `Run` value.
+///
+/// The executable is quoted so paths with spaces work. The app's
+/// `tauri-plugin-autostart` toggle only checks that this value exists (and
+/// that Task Manager has not disabled it), so it still reports the entry as
+/// enabled; when the toggle rewrites it, the unquoted form is recognised here
+/// just the same.
 pub fn autostart_command(app_exe: &Path) -> String {
-    format!("{} {}", app_exe.display(), MINIMIZED_ARG)
+    format!("\"{}\" {}", app_exe.display(), MINIMIZED_ARG)
+}
+
+/// Returns `true` when a `StartupApproved` value is one of Windows' disabled
+/// forms (first byte odd, such as `0x03` or `0x07`).
+fn startup_approved_disabled(value: &[u8]) -> bool {
+    value.first().is_some_and(|first| first % 2 == 1)
 }
 
 pub(crate) fn parse_cleanup_dir(args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
@@ -805,6 +867,54 @@ pub(crate) fn parse_cleanup_dir(args: impl Iterator<Item = OsString>) -> Option<
         }
     }
     None
+}
+
+/// Schedules deletion only for the setup's own temporary uninstall folder.
+fn schedule_cleanup(env: &mut dyn Env, dir: &Path) -> Result<()> {
+    if !valid_cleanup_dir(env.temp_dir(), dir) {
+        log_step(
+            env,
+            &format!(
+                "ignoring unexpected cleanup directory {} (not a direct child of {})",
+                dir.display(),
+                env.temp_dir().display()
+            ),
+        );
+        return Ok(());
+    }
+    env.processes().schedule_dir_delete(dir)
+}
+
+/// Returns `true` when `dir` is a direct child of `temp_dir` with the name of
+/// the setup's temporary relaunch folder (`Castlight-Uninstall-<pid>`).
+///
+/// Both paths are canonicalized, so a symlink or junction inside `%TEMP%`
+/// cannot redirect the recursive delete somewhere else.
+pub(crate) fn valid_cleanup_dir(temp_dir: &Path, dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let (Ok(temp_dir), Ok(dir)) = (temp_dir.canonicalize(), dir.canonicalize()) else {
+        return false;
+    };
+    if dir.parent() != Some(temp_dir.as_path()) {
+        return false;
+    }
+    let Some(name) = dir.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let Some(pid) = name.strip_prefix(UNINSTALL_TEMP_PREFIX) else {
+        return false;
+    };
+    !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Compares two paths after resolving them, when both exist.
+fn same_existing_file(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
 }
 
 fn install_dir(env: &dyn Env) -> PathBuf {

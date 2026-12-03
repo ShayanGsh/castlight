@@ -1,10 +1,12 @@
 //! Tauri commands and progress reporting for the setup window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use castlight_install::{
-    install_with, installed_app_path_with, installed_version_with, Env, InstallOptions, Step,
+    desktop_shortcut_exists_with, install_with, installed_app_path_with, installed_setup_path_with,
+    installed_version_with, start_with_windows_enabled_with, Env, InstallOptions, Step,
     APP_EXE_NAME,
 };
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,10 @@ pub struct Info {
     pub dev_build: bool,
     /// True when `castlight-app.exe` is running.
     pub app_running: bool,
+    /// Whether the installed app currently starts with Windows.
+    pub start_with_windows: bool,
+    /// Whether the installed app currently has a desktop shortcut.
+    pub desktop_shortcut: bool,
 }
 
 /// Progress event payload.
@@ -54,6 +60,7 @@ pub struct SetupState {
     mode: LaunchMode,
     env: Mutex<Box<dyn Env + Send>>,
     cleanup_dir: Option<PathBuf>,
+    uninstalled: AtomicBool,
 }
 
 impl SetupState {
@@ -67,11 +74,25 @@ impl SetupState {
     /// schedule this at the end of the uninstall steps; it has to happen on
     /// exit. Quiet uninstalls exit immediately and let the engine do it.
     fn schedule_cleanup(&self) {
-        let Some(dir) = self.cleanup_dir.as_ref() else {
+        let mut guard = self.env();
+        let env: &mut dyn Env = &mut **guard;
+        let dir = self.cleanup_dir.clone().or_else(|| {
+            // A windowed in-place uninstall still has its own setup exe
+            // locked. Only schedule the install folder when the uninstall
+            // itself finished, so a failure stays retryable from Settings.
+            if !self.uninstalled.load(Ordering::SeqCst) {
+                return None;
+            }
+            let installed = installed_setup_path_with(env);
+            let current = env.current_exe().ok()?;
+            same_existing_file(&current, &installed)
+                .then(|| installed.parent().map(Path::to_path_buf))
+                .flatten()
+        });
+        let Some(dir) = dir else {
             return;
         };
-        let mut guard = self.env();
-        if let Err(error) = guard.processes().schedule_dir_delete(dir) {
+        if let Err(error) = env.processes().schedule_dir_delete(&dir) {
             eprintln!(
                 "castlight-setup: could not schedule deletion of {}: {error}",
                 dir.display()
@@ -80,20 +101,32 @@ impl SetupState {
     }
 }
 
+fn same_existing_file(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
 /// Returns the mode, versions and payload information.
 #[tauri::command]
 pub fn get_info(state: State<'_, SetupState>) -> Info {
     let mut guard = state.env();
-    let env: &mut dyn Env = &mut **guard;
+    info_for(&mut **guard, state.mode)
+}
+
+fn info_for(env: &mut dyn Env, mode: LaunchMode) -> Info {
     let installed_version = installed_version_with(env);
     Info {
-        mode: state.mode.as_str(),
+        mode: mode.as_str(),
         version: VERSION,
         install_kind: version::install_kind(installed_version.as_deref(), VERSION),
         installed_version,
         payload_size: PAYLOAD.len(),
         dev_build: PAYLOAD.is_empty(),
         app_running: env.processes().is_running(APP_EXE_NAME).unwrap_or(false),
+        start_with_windows: start_with_windows_enabled_with(env),
+        desktop_shortcut: desktop_shortcut_exists_with(env),
     }
 }
 
@@ -145,8 +178,11 @@ pub async fn uninstall(
     let env: &mut dyn Env = &mut **guard;
     // The window stays open on the "finished" screen, so leave the temp
     // uninstaller cleanup to the exit handler (see `schedule_cleanup`).
-    crate::run_uninstall(env, remove_settings, None, progress_to(&app, true))
-        .map_err(|e| e.to_string())
+    let result = crate::run_uninstall(env, remove_settings, None, progress_to(&app, true));
+    if result.is_ok() {
+        state.uninstalled.store(true, Ordering::SeqCst);
+    }
+    result.map_err(|e| e.to_string())
 }
 
 /// Starts the installed app and closes the setup window.
@@ -204,9 +240,9 @@ fn step_percent(step: Step, uninstall: bool) -> u8 {
         &[
             (Step::ClosingApp, 10),
             (Step::UpdatingShortcuts, 25),
-            (Step::UpdatingRegistry, 45),
-            (Step::RemovingFiles, 70),
-            (Step::RemovingSettings, 85),
+            (Step::RemovingFiles, 50),
+            (Step::RemovingSettings, 65),
+            (Step::UpdatingRegistry, 85),
             (Step::SchedulingCleanup, 95),
             (Step::Done, 100),
         ]
@@ -267,6 +303,7 @@ pub fn run_ui(env: SetupEnv, mode: LaunchMode, cleanup_dir: Option<PathBuf>) -> 
             mode,
             env: Mutex::new(env),
             cleanup_dir,
+            uninstalled: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             get_info, install, uninstall, launch_app, quit
@@ -311,9 +348,9 @@ mod tests {
         let uninstall_steps = [
             Step::ClosingApp,
             Step::UpdatingShortcuts,
-            Step::UpdatingRegistry,
             Step::RemovingFiles,
             Step::RemovingSettings,
+            Step::UpdatingRegistry,
             Step::SchedulingCleanup,
             Step::Done,
         ];
@@ -343,6 +380,7 @@ mod tests {
     use crate::test_env::TestEnv;
 
     /// Sandbox root for one test, removed when the test finishes.
+    #[derive(Debug)]
     struct TestRoot(PathBuf);
 
     impl Drop for TestRoot {
@@ -429,5 +467,43 @@ mod tests {
         assert!(log.contains(&format!("deleted registry key {UNINSTALL_KEY}")));
         assert!(log.contains("registry cleanup verified"));
         assert!(log.contains("uninstall finished"));
+    }
+
+    #[test]
+    fn info_reports_the_options_that_are_currently_installed() {
+        let root = test_root();
+        let mut env = TestEnv::new(root.0.clone()).unwrap();
+        install_with(
+            &mut env,
+            b"app-payload",
+            None,
+            "1.2.3",
+            &InstallOptions {
+                start_with_windows: true,
+                desktop_shortcut: true,
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        let info = info_for(&mut env, LaunchMode::Update);
+        assert!(info.start_with_windows);
+        assert!(info.desktop_shortcut);
+
+        install_with(
+            &mut env,
+            b"app-payload",
+            None,
+            "1.2.4",
+            &InstallOptions {
+                start_with_windows: false,
+                desktop_shortcut: false,
+            },
+            |_| {},
+        )
+        .unwrap();
+        let info = info_for(&mut env, LaunchMode::Update);
+        assert!(!info.start_with_windows);
+        assert!(!info.desktop_shortcut);
     }
 }

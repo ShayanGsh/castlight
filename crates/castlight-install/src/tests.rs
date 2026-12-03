@@ -266,13 +266,14 @@ struct FakeProcesses {
     dir_deletes: Vec<PathBuf>,
     fail_runs: bool,
     fail_spawns: bool,
+    terminate_locked: bool,
     spawn_outcome: SpawnOutcome,
 }
 
 impl Processes for FakeProcesses {
-    fn terminate_by_name(&mut self, exe_name: &str, _timeout: Duration) -> crate::Result<()> {
+    fn terminate_by_name(&mut self, exe_name: &str, _timeout: Duration) -> crate::Result<bool> {
         self.terminated.push(exe_name.to_owned());
-        Ok(())
+        Ok(!self.terminate_locked)
     }
 
     fn run(&mut self, exe: &Path, args: &[&str]) -> crate::Result<()> {
@@ -457,6 +458,29 @@ fn install_removes_a_stale_webview2_loader_when_absent() {
 }
 
 #[test]
+fn installing_from_the_installed_setup_copy_skips_the_self_copy() {
+    let (_root, mut env) = test_env();
+    let setup = setup_exe(&env);
+    fs::create_dir_all(setup.parent().unwrap()).unwrap();
+    fs::write(&setup, b"already the installed setup").unwrap();
+    env.current_exe = setup.clone();
+
+    install_with(
+        &mut env,
+        b"app-payload",
+        None,
+        "2",
+        &options(false, false),
+        |_| {},
+    )
+    .unwrap();
+
+    // The file is untouched instead of being copied onto itself.
+    assert_eq!(fs::read(&setup).unwrap(), b"already the installed setup");
+    assert_eq!(fs::read(app_exe(&env)).unwrap(), b"app-payload");
+}
+
+#[test]
 fn uninstall_removes_the_webview2_loader() {
     let (_root, mut env) = test_env();
     install_with(
@@ -529,27 +553,36 @@ fn install_writes_uninstall_registry_entries() {
 }
 
 #[test]
-fn autostart_run_value_matches_the_plugin_format() {
+fn the_quoted_autostart_value_is_recognised_like_the_plugin_writes_it() {
     let (_root, mut env) = test_env();
     install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
 
-    let expected = format!("{} --minimized", app_exe(&env).display());
+    let expected = format!("\"{}\" --minimized", app_exe(&env).display());
     assert_eq!(
         env.registry.string(RUN_KEY, RUN_VALUE),
         Some(expected.as_str())
     );
     assert_eq!(autostart_command(&app_exe(&env)), expected);
-    // `auto-launch` writes `format!("{} {}", app_path, args.join(" "))`: no quotes.
-    assert!(!expected.contains('"'));
 
     let spaced =
         Path::new(r"C:\Users\Some Name\AppData\Local\Programs\Castlight\castlight-app.exe");
     let command = autostart_command(spaced);
     assert_eq!(
         command,
-        r"C:\Users\Some Name\AppData\Local\Programs\Castlight\castlight-app.exe --minimized"
+        r#""C:\Users\Some Name\AppData\Local\Programs\Castlight\castlight-app.exe" --minimized"#
     );
-    assert!(!command.contains('"'));
+    // The app's plugin only checks that the value exists, so it still sees
+    // this quoted command as enabled; the unquoted value a toggle writes is
+    // also still detected by `start_with_windows_enabled_with`.
+    assert!(start_with_windows_enabled_with(&mut env));
+    env.registry
+        .set_string(
+            RUN_KEY,
+            RUN_VALUE,
+            &format!("{} --minimized", app_exe(&env).display()),
+        )
+        .unwrap();
+    assert!(start_with_windows_enabled_with(&mut env));
 }
 
 #[test]
@@ -581,6 +614,43 @@ fn install_does_not_create_the_startup_approved_key() {
     install_with(&mut env, b"x", None, "1", &options(true, false), |_| {}).unwrap();
     assert!(!env.registry.has_key(STARTUP_APPROVED_KEY));
     assert!(env.registry.string(RUN_KEY, RUN_VALUE).is_some());
+}
+
+#[test]
+fn install_keeps_a_startup_entry_disabled_in_task_manager() {
+    let (_root, mut env) = test_env();
+    env.registry.create_key(STARTUP_APPROVED_KEY);
+    let disabled = [
+        0x03, 0, 0, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+    ];
+    env.registry
+        .set_bytes(STARTUP_APPROVED_KEY, RUN_VALUE, &disabled)
+        .unwrap();
+
+    install_with(&mut env, b"x", None, "2", &options(true, false), |_| {}).unwrap();
+
+    assert_eq!(
+        env.registry.binary(STARTUP_APPROVED_KEY, RUN_VALUE),
+        Some(&disabled[..]),
+        "an update must not silently re-enable startup"
+    );
+}
+
+#[test]
+fn install_rewrites_an_already_enabled_startup_entry() {
+    let (_root, mut env) = test_env();
+    env.registry.create_key(STARTUP_APPROVED_KEY);
+    let enabled = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    env.registry
+        .set_bytes(STARTUP_APPROVED_KEY, RUN_VALUE, &enabled)
+        .unwrap();
+
+    install_with(&mut env, b"x", None, "2", &options(true, false), |_| {}).unwrap();
+
+    assert_eq!(
+        env.registry.binary(STARTUP_APPROVED_KEY, RUN_VALUE),
+        Some(&STARTUP_APPROVED_ENABLED[..])
+    );
 }
 
 #[test]
@@ -854,6 +924,42 @@ fn uninstall_keeps_settings_by_default() {
 }
 
 #[test]
+fn uninstall_keeps_the_uninstall_entry_when_the_app_cannot_be_closed() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
+    env.processes.terminate_locked = true;
+
+    let error = uninstall_with(&mut env, false, None, |_| {}).unwrap_err();
+
+    assert!(error.to_string().contains("still running"), "{error}");
+    // Nothing was half-removed, so Settings can run the uninstaller again.
+    assert!(app_exe(&env).is_file());
+    assert!(env.registry.key_exists(UNINSTALL_KEY).unwrap());
+    assert!(start_menu_link(&env).is_file());
+}
+
+#[test]
+fn uninstall_removes_files_before_the_uninstall_entry() {
+    let (_root, mut env) = test_env();
+    install_with(&mut env, b"x", None, "1", &options(false, true), |_| {}).unwrap();
+
+    // Make deleting the app executable fail while the registry is still
+    // intact: the uninstall entry has to survive for a retry.
+    let app = app_exe(&env);
+    fs::remove_file(&app).unwrap();
+    fs::create_dir(&app).unwrap();
+
+    let error = uninstall_with(&mut env, false, None, |_| {}).unwrap_err();
+
+    assert!(!error.to_string().is_empty());
+    assert!(env.registry.key_exists(UNINSTALL_KEY).unwrap());
+    assert_eq!(
+        env.registry.string(UNINSTALL_KEY, "DisplayVersion"),
+        Some("1")
+    );
+}
+
+#[test]
 fn uninstall_removes_settings_when_asked() {
     let (_root, mut env) = test_env();
     install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
@@ -870,9 +976,53 @@ fn uninstall_schedules_cleanup_of_the_temp_directory() {
     install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
 
     let cleanup = env.temp.join("Castlight-Uninstall-1234");
+    fs::create_dir(&cleanup).unwrap();
     uninstall_with(&mut env, false, Some(&cleanup), |_| {}).unwrap();
 
     assert_eq!(env.processes.dir_deletes, vec![cleanup]);
+}
+
+#[test]
+fn uninstall_ignores_a_cleanup_directory_outside_temp() {
+    let (root, mut env) = test_env();
+    install_with(&mut env, b"x", None, "1", &options(false, false), |_| {}).unwrap();
+
+    let outside = root.0.join("Castlight-Uninstall-1234");
+    fs::create_dir(&outside).unwrap();
+    uninstall_with(&mut env, false, Some(&outside), |_| {}).unwrap();
+
+    assert!(env.processes.dir_deletes.is_empty());
+    let log = fs::read_to_string(env.temp.join("castlight-setup.log")).unwrap();
+    assert!(
+        log.contains("ignoring unexpected cleanup directory"),
+        "{log}"
+    );
+}
+
+#[test]
+fn cleanup_directory_must_be_a_direct_child_of_temp_with_the_expected_name() {
+    let (root, env) = test_env();
+    let good = env.temp.join("Castlight-Uninstall-77");
+    fs::create_dir(&good).unwrap();
+    assert!(crate::engine::valid_cleanup_dir(&env.temp, &good));
+
+    assert!(!crate::engine::valid_cleanup_dir(
+        &env.temp,
+        &env.temp.join("Castlight-Uninstall-77").join("nested")
+    ));
+
+    let wrong_name = env.temp.join("castlight-update-1");
+    fs::create_dir(&wrong_name).unwrap();
+    assert!(!crate::engine::valid_cleanup_dir(&env.temp, &wrong_name));
+
+    let outside = root.0.join("Castlight-Uninstall-99");
+    fs::create_dir(&outside).unwrap();
+    assert!(!crate::engine::valid_cleanup_dir(&env.temp, &outside));
+
+    assert!(!crate::engine::valid_cleanup_dir(
+        &env.temp,
+        &env.temp.join("Castlight-Uninstall-not-a-pid")
+    ));
 }
 
 #[test]
@@ -1092,6 +1242,14 @@ fn relaunch_falls_back_when_the_temp_copy_cannot_be_started() {
     assert!(error.to_string().contains("simulated spawn failure"));
     assert_eq!(env.processes.dir_deletes.len(), 1);
     assert!(env.processes.dir_deletes[0].starts_with(&env.temp));
+}
+
+#[cfg(windows)]
+#[test]
+fn cleanup_script_retries_a_few_times() {
+    let script = crate::platform::cleanup_script(Path::new(r"C:\Temp\Castlight-Uninstall-1"));
+    assert!(script.contains("for /L %i in (1,1,5)"));
+    assert!(script.contains(r#"rmdir /s /q "C:\Temp\Castlight-Uninstall-1""#));
 }
 
 #[test]

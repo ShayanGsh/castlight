@@ -10,12 +10,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use castlight_install::{
     Env, Error, PlatformProcesses, Processes, Registry, Result, Shortcuts, SpawnOutcome,
 };
 use serde::{Deserialize, Serialize};
+
+/// An executable and its arguments that a test observed being started.
+pub type SpawnedProcess = (PathBuf, Vec<String>);
 
 /// Environment whose roots all live under one test directory.
 pub struct TestEnv {
@@ -32,6 +36,16 @@ impl TestEnv {
     /// Creates the roots under `root` and points the registry at
     /// `root/registry.json`.
     pub fn new(root: PathBuf) -> Result<Self> {
+        Self::with_processes(root, false)
+    }
+
+    /// Like [`TestEnv::new`], but records detached starts instead of running
+    /// them. Used by tests that only need to see what would have started.
+    pub fn new_recording(root: PathBuf) -> Result<Self> {
+        Self::with_processes(root, true)
+    }
+
+    fn with_processes(root: PathBuf, record_only: bool) -> Result<Self> {
         let local_app_data = root.join("LocalAppData");
         let app_data = root.join("AppData");
         let desktop = root.join("Desktop");
@@ -48,9 +62,20 @@ impl TestEnv {
             temp_dir,
             processes: TestProcesses {
                 real: PlatformProcesses,
+                record_only,
+                spawned: Arc::new(Mutex::new(Vec::new())),
             },
             shortcuts: TestShortcuts,
         })
+    }
+
+    /// Detached starts recorded by [`TestEnv::new_recording`].
+    pub fn spawned(&self) -> Vec<SpawnedProcess> {
+        self.processes
+            .spawned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -234,12 +259,15 @@ struct TestProcesses {
     /// Used only for the uninstall relaunch and its cleanup, which point at
     /// paths under the test root.
     real: PlatformProcesses,
+    /// Tests that must not start a process record the call instead.
+    record_only: bool,
+    spawned: Arc<Mutex<Vec<SpawnedProcess>>>,
 }
 
 impl Processes for TestProcesses {
-    fn terminate_by_name(&mut self, exe_name: &str, _timeout: Duration) -> Result<()> {
+    fn terminate_by_name(&mut self, exe_name: &str, _timeout: Duration) -> Result<bool> {
         eprintln!("castlight-setup/test: not stopping {exe_name}");
-        Ok(())
+        Ok(true)
     }
 
     fn run(&mut self, exe: &Path, args: &[&str]) -> Result<()> {
@@ -259,6 +287,16 @@ impl Processes for TestProcesses {
             exe.display(),
             args.join(" ")
         );
+        if self.record_only {
+            self.spawned
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((
+                    exe.to_path_buf(),
+                    args.iter().map(|arg| (*arg).to_owned()).collect(),
+                ));
+            return Ok(());
+        }
         self.real.spawn_detached(exe, args)
     }
 

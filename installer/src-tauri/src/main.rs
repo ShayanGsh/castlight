@@ -139,13 +139,9 @@ fn main() {
                         log(&format!(
                             "could not relaunch from a temp copy, uninstalling in place: {error}"
                         ));
-                        if let Some(dir) = installed_setup_path_with(&env).parent() {
-                            parsed.cleanup_dir = Some(dir.to_path_buf());
-                            log(&format!(
-                                "scheduled deletion of the install folder {} after this process exits",
-                                dir.display()
-                            ));
-                        }
+                        // The engine notices it is running from the install
+                        // folder and schedules that folder after this process
+                        // exits, once the registry is clean.
                     }
                 }
             }
@@ -298,30 +294,60 @@ fn update_quiet(env: &mut dyn Env, relaunch: bool) -> Result<(), QuietFailure> {
         options.start_with_windows, options.desktop_shortcut
     ));
 
-    install_with(
+    let installed = install_with(
         env,
         PAYLOAD,
         webview2_loader_payload(),
         VERSION,
         &options,
         |_| {},
-    )
-    .map_err(|e| QuietFailure::Failed(e.to_string()))?;
+    );
+
+    if let Err(error) = installed {
+        return Err(recover_after_failed_update(
+            env,
+            was_running,
+            relaunch,
+            error.to_string(),
+        ));
+    }
 
     if was_running || relaunch {
-        let app = installed_app_path_with(env);
-        let args = restart_args(relaunch);
-        let command = if args.is_empty() {
-            app.display().to_string()
-        } else {
-            format!("{} {}", app.display(), args.join(" "))
-        };
-        log(&format!("restarting {command}"));
-        env.processes()
-            .spawn_detached(&app, args)
-            .map_err(|e| QuietFailure::Failed(e.to_string()))?;
+        restart_app(env, relaunch).map_err(QuietFailure::Failed)?;
     }
     Ok(())
+}
+
+/// Turns a failed install into the reported error, after trying to bring the
+/// app back when the old copy was already stopped.
+fn recover_after_failed_update(
+    env: &mut dyn Env,
+    was_running: bool,
+    relaunch: bool,
+    error: String,
+) -> QuietFailure {
+    if was_running || relaunch {
+        log("update failed after the app was stopped; starting the installed app");
+        if let Err(restart) = restart_app(env, relaunch) {
+            log(&format!("could not restart the installed app: {restart}"));
+        }
+    }
+    QuietFailure::Failed(error)
+}
+
+/// Starts whatever application executable is installed after an update.
+fn restart_app(env: &mut dyn Env, relaunch: bool) -> Result<(), String> {
+    let app = installed_app_path_with(env);
+    let args = restart_args(relaunch);
+    let command = if args.is_empty() {
+        app.display().to_string()
+    } else {
+        format!("{} {}", app.display(), args.join(" "))
+    };
+    log(&format!("restarting {command}"));
+    env.processes()
+        .spawn_detached(&app, args)
+        .map_err(|e| e.to_string())
 }
 
 /// Arguments for the app started after a quiet update.
@@ -409,6 +435,31 @@ fn show_error(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::test_env::TestEnv;
+
+    struct TestRoot(PathBuf);
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
+
+    fn test_root() -> TestRoot {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/castlight-setup-main-tests")
+            .join(format!(
+                "{}-{}",
+                std::process::id(),
+                NEXT_TEST.fetch_add(1, Ordering::Relaxed)
+            ));
+        let _ = std::fs::remove_dir_all(&root);
+        TestRoot(root)
+    }
 
     #[test]
     fn relaunch_after_an_update_opens_the_window() {
@@ -418,5 +469,44 @@ mod tests {
     #[test]
     fn a_plain_restart_stays_in_the_tray() {
         assert_eq!(restart_args(false), &["--minimized"]);
+    }
+
+    #[test]
+    fn a_failed_quiet_update_restarts_the_installed_app_before_reporting() {
+        let root = test_root();
+        let mut env = TestEnv::new_recording(root.0.clone()).unwrap();
+        let app = installed_app_path_with(&env);
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        std::fs::write(&app, b"installed app").unwrap();
+
+        let failure = recover_after_failed_update(
+            &mut env,
+            true,
+            true,
+            "simulated install failure".to_owned(),
+        );
+
+        match failure {
+            QuietFailure::Failed(message) => {
+                assert_eq!(message, "simulated install failure");
+            }
+            QuietFailure::Refused(message) => panic!("unexpected refusal: {message}"),
+        }
+        assert_eq!(env.spawned(), vec![(app, Vec::<String>::new())]);
+    }
+
+    #[test]
+    fn a_failed_update_does_not_restart_an_app_nobody_owned() {
+        let root = test_root();
+        let mut env = TestEnv::new_recording(root.0.clone()).unwrap();
+
+        let _ = recover_after_failed_update(
+            &mut env,
+            false,
+            false,
+            "simulated install failure".to_owned(),
+        );
+
+        assert!(env.spawned().is_empty());
     }
 }

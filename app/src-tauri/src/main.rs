@@ -35,9 +35,12 @@ fn main() {
     let app = tauri::Builder::default()
         // Registered first: a second launch hands its arguments to the running
         // instance and exits before it starts a driver or opens the window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // A second launch only brings the window back; this process carries on.
-            window::show(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // An autostart launch while Castlight already runs must stay in the
+            // tray. Any other second launch is the user asking for the window.
+            if show_on_second_launch(&args) {
+                window::show(app);
+            }
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -128,4 +131,28 @@ fn main() {
 
 fn is_minimized_launch() -> bool {
     std::env::args().any(|arg| arg == MINIMIZED_ARG)
+}
+
+/// A second launch opens the window unless it came from the autostart entry.
+fn show_on_second_launch(args: &[String]) -> bool {
+    !args.iter().any(|arg| arg == MINIMIZED_ARG)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_launch_from_autostart_stays_in_the_tray() {
+        assert!(!show_on_second_launch(&[
+            "castlight-app.exe".to_owned(),
+            MINIMIZED_ARG.to_owned(),
+        ]));
+    }
+
+    #[test]
+    fn a_normal_second_launch_opens_the_window() {
+        assert!(show_on_second_launch(&["castlight-app.exe".to_owned()]));
+        assert!(show_on_second_launch(&[]));
+    }
 }

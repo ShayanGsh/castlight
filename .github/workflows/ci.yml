@@ -53,6 +53,51 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # The setup embeds the release build of the app, so build both before the
+      # sandboxed smoke test.
+      - name: Build app for the setup payload
+        run: pnpm -C app exec tauri build --no-bundle
+
+      - name: Build setup with the app embedded
+        env:
+          CASTLIGHT_PAYLOAD: ${{ github.workspace }}/target/release/castlight-app.exe
+        run: pnpm -C installer exec tauri build --no-bundle
+
+      - name: Smoke test setup (sandboxed)
+        shell: pwsh
+        env:
+          CASTLIGHT_SETUP_TEST_ROOT: ${{ runner.temp }}/setup-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:GITHUB_WORKSPACE 'target\release\castlight-setup.exe'
+          $root = $env:CASTLIGHT_SETUP_TEST_ROOT
+          $log = Join-Path $root 'setup.log'
+          if (Test-Path $root) { Remove-Item -Recurse -Force $root }
+
+          $update = Start-Process -FilePath $setup -ArgumentList '--update', '--quiet' -Wait -PassThru -NoNewWindow
+          if ($update.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "setup --update --quiet failed with exit code $($update.ExitCode)"
+          }
+
+          $app = Join-Path $root 'LocalAppData\Programs\Castlight\castlight-app.exe'
+          if (-not (Test-Path $app)) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "the setup did not install castlight-app.exe under the test root"
+          }
+          Write-Host "installed $app"
+
+          $uninstall = Start-Process -FilePath $setup -ArgumentList '--uninstall', '--quiet' -Wait -PassThru -NoNewWindow
+          if ($uninstall.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "setup --uninstall --quiet failed with exit code $($uninstall.ExitCode)"
+          }
+          if (Test-Path $app) {
+            if (Test-Path $log) { Get-Content $log }
+            throw "uninstall left castlight-app.exe behind"
+          }
+          Write-Host 'sandboxed install and uninstall passed'
+
   linux:
     name: Linux (core and CLI)
     runs-on: ubuntu-latest

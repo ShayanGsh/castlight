@@ -18,6 +18,8 @@ export interface Info {
   payload_size: number;
   dev_build: boolean;
   app_running: boolean;
+  start_with_windows: boolean;
+  desktop_shortcut: boolean;
 }
 
 export interface Progress {

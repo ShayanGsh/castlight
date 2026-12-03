@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +39,8 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Name prefix of the signed setup asset.
 const SETUP_PREFIX: &str = "Castlight-Setup-";
+/// Prefix of the temporary folders that hold downloaded updates.
+const UPDATE_DIR_PREFIX: &str = "castlight-update-";
 
 /// Returns `true` when `key` is a real, decodable Ed25519 public key.
 pub fn key_enables_updates(key: &str) -> bool {
@@ -99,6 +101,15 @@ impl UpdateStatus {
             ..UpdateStatus::default()
         }
     }
+}
+
+/// Whether [`Updater::install`] actually started a setup process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallOutcome {
+    /// This call downloaded the update and spawned the setup.
+    Started,
+    /// Another install was already running; nothing was started or published.
+    AlreadyInstalling,
 }
 
 /// One asset on a GitHub release.
@@ -230,7 +241,9 @@ pub struct Updater {
 
 struct Inner {
     key: String,
-    http: Arc<dyn Http>,
+    /// `None` until the first check needs the network. A build without a
+    /// usable key never builds the agents at all.
+    http: Mutex<Option<Arc<dyn Http>>>,
     status: Mutex<UpdateStatus>,
     available: Mutex<Option<Available>>,
     checking: Mutex<()>,
@@ -246,14 +259,25 @@ impl Updater {
                 "update: updates are disabled (the update public key is missing or a placeholder)"
             );
         }
-        Updater::with(PUBLIC_KEY.to_owned(), Arc::new(UreqHttp::new()))
+        Updater {
+            inner: Arc::new(Inner {
+                key: PUBLIC_KEY.to_owned(),
+                http: Mutex::new(None),
+                status: Mutex::new(UpdateStatus::default()),
+                available: Mutex::new(None),
+                checking: Mutex::new(()),
+                installing: Mutex::new(()),
+                installing_now: AtomicBool::new(false),
+            }),
+        }
     }
 
+    #[cfg(test)]
     fn with(key: String, http: Arc<dyn Http>) -> Self {
         Updater {
             inner: Arc::new(Inner {
                 key,
-                http,
+                http: Mutex::new(Some(http)),
                 status: Mutex::new(UpdateStatus::default()),
                 available: Mutex::new(None),
                 checking: Mutex::new(()),
@@ -292,6 +316,7 @@ impl Updater {
             return self.status();
         }
 
+        let previous = self.status();
         self.publish(
             UpdateStatus {
                 state: UpdateState::Checking,
@@ -300,10 +325,9 @@ impl Updater {
             emit,
         );
 
+        let http = self.inner.http();
         let user_agent = format!("castlight/{}", current_version());
-        let fetched = self
-            .inner
-            .http
+        let fetched = http
             .get(RELEASE_URL, &user_agent)
             .and_then(|json| {
                 serde_json::from_str::<Release>(&json)
@@ -313,6 +337,9 @@ impl Updater {
 
         match fetched {
             Ok(Some(available)) => {
+                if self.inner.installing_now.load(Ordering::SeqCst) {
+                    return self.status();
+                }
                 *self.inner.available() = Some(available.clone());
                 let status = UpdateStatus {
                     state: UpdateState::Available,
@@ -324,6 +351,9 @@ impl Updater {
                 status
             }
             Ok(None) => {
+                if self.inner.installing_now.load(Ordering::SeqCst) {
+                    return self.status();
+                }
                 *self.inner.available() = None;
                 let status = UpdateStatus::default();
                 self.publish(status.clone(), emit);
@@ -331,12 +361,22 @@ impl Updater {
             }
             Err(error) => {
                 eprintln!("update: check failed: {error}");
+                if self.inner.installing_now.load(Ordering::SeqCst) {
+                    return self.status();
+                }
                 if manual {
                     let status = UpdateStatus::error("Could not check for updates.");
                     self.publish(status.clone(), emit);
                     status
                 } else {
-                    self.status()
+                    // A quiet failure must not leave the window on "Checking…".
+                    let status = if previous.state == UpdateState::Checking {
+                        UpdateStatus::default()
+                    } else {
+                        previous
+                    };
+                    self.publish(status.clone(), emit);
+                    status
                 }
             }
         }
@@ -345,7 +385,7 @@ impl Updater {
     /// Download, verify and start the setup. Returns only after the setup has
     /// been spawned; the caller is expected to stop the driver, flush settings
     /// and exit.
-    pub fn install(&self, emit: &dyn Fn(&UpdateStatus)) -> Result<(), String> {
+    pub(crate) fn install(&self, emit: &dyn Fn(&UpdateStatus)) -> Result<InstallOutcome, String> {
         if !key_enables_updates(&self.inner.key) {
             let message = "Updates are not available in this build.";
             let status = UpdateStatus::error(message);
@@ -353,8 +393,9 @@ impl Updater {
             return Err(message.to_owned());
         }
         let Ok(_installing) = self.inner.installing.try_lock() else {
-            // A click while an install is already running is harmless.
-            return Ok(());
+            // A second click must not quit the app: the first install owns the
+            // setup process and the exit. Do not publish an error state either.
+            return Ok(InstallOutcome::AlreadyInstalling);
         };
         let Some(available) = self.inner.available().clone() else {
             let message = "No update is ready to install.";
@@ -366,17 +407,20 @@ impl Updater {
         self.inner.installing_now.store(true, Ordering::SeqCst);
         let result = self.download_and_run(&available, emit);
         self.inner.installing_now.store(false, Ordering::SeqCst);
-        if let Err(error) = &result {
-            eprintln!("update: {error}");
-            let status = UpdateStatus {
-                state: UpdateState::Error,
-                version: Some(available.version.clone()),
-                error: Some(error.clone()),
-                ..UpdateStatus::default()
-            };
-            self.publish(status, emit);
+        match result {
+            Ok(()) => Ok(InstallOutcome::Started),
+            Err(error) => {
+                eprintln!("update: {error}");
+                let status = UpdateStatus {
+                    state: UpdateState::Error,
+                    version: Some(available.version.clone()),
+                    error: Some(error.clone()),
+                    ..UpdateStatus::default()
+                };
+                self.publish(status, emit);
+                Err(error)
+            }
         }
-        result
     }
 
     fn download_and_run(
@@ -384,19 +428,14 @@ impl Updater {
         available: &Available,
         emit: &dyn Fn(&UpdateStatus),
     ) -> Result<(), String> {
-        let dir = update_dir(&available.version);
-        if dir.exists() {
-            fs::remove_dir_all(&dir).map_err(|e| {
-                format!(
-                    "could not clear the previous download in {}: {e}",
-                    dir.display()
-                )
-            })?;
-        }
-        fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+        // Always download into a new, uniquely named directory. Nothing else
+        // can be using it, so a later cleanup never has to delete a predictable
+        // path that another process may own.
+        let dir = create_update_dir(&available.version)?;
 
         let setup = dir.join(&available.setup_name);
         let signature = dir.join(format!("{}.sig", available.setup_name));
+        let http = self.inner.http();
         let user_agent = format!("castlight/{}", current_version());
 
         let mut last_progress = 255_u8;
@@ -416,7 +455,7 @@ impl Updater {
             );
         };
 
-        let downloaded = self.inner.http.download(
+        let downloaded = http.download(
             &available.setup_url,
             &user_agent,
             &setup,
@@ -434,7 +473,7 @@ impl Updater {
         }
 
         publish_progress(92);
-        if let Err(error) = self.inner.http.download(
+        if let Err(error) = http.download(
             &available.signature_url,
             &user_agent,
             &signature,
@@ -478,6 +517,18 @@ impl Inner {
         self.available
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns the HTTP client, building the `ureq` agents the first time an
+    /// enabled updater actually needs the network.
+    fn http(&self) -> Arc<dyn Http> {
+        let mut http = self.http.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = http.as_ref() {
+            return Arc::clone(existing);
+        }
+        let created: Arc<dyn Http> = Arc::new(UreqHttp::new());
+        *http = Some(Arc::clone(&created));
+        created
     }
 }
 
@@ -545,8 +596,85 @@ pub(crate) fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-fn update_dir(version: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("castlight-update-{version}"))
+/// Creates a new, uniquely named download directory under `%TEMP%`.
+fn create_update_dir(version: &str) -> Result<PathBuf, String> {
+    create_update_dir_in(&std::env::temp_dir(), version)
+}
+
+fn create_update_dir_in(parent: &Path, version: &str) -> Result<PathBuf, String> {
+    for _ in 0..16 {
+        let dir = parent.join(format!(
+            "{UPDATE_DIR_PREFIX}{version}-{}",
+            unique_update_suffix()
+        ));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not create {}: {e}", dir.display())),
+        }
+    }
+    Err(format!(
+        "could not create a fresh update directory in {}",
+        parent.display()
+    ))
+}
+
+fn unique_update_suffix() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{:x}-{nanos:x}-{:x}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Removes update download folders left behind by earlier runs.
+fn cleanup_old_downloads() {
+    cleanup_old_downloads_in(&std::env::temp_dir());
+}
+
+fn cleanup_old_downloads_in(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(UPDATE_DIR_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() || is_reparse_point(&metadata) {
+            continue;
+        }
+        if let Err(e) = fs::remove_dir_all(&path) {
+            eprintln!(
+                "update: could not remove the old download {}: {e}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        metadata.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 #[cfg(windows)]
@@ -585,6 +713,8 @@ pub fn spawn_scheduler(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("castlight-updater".into())
         .spawn(move || {
+            // Old downloads belong to earlier installs, never to this run.
+            cleanup_old_downloads();
             std::thread::sleep(FIRST_CHECK);
             loop {
                 let enabled = app
@@ -618,20 +748,26 @@ fn now_epoch() -> u64 {
 /// Start an install in the background, then stop the driver, flush settings
 /// and let the app exit so the setup can replace it.
 fn spawn_install(app: AppHandle, updater: Updater) {
+    // No second install can be started while this one runs, so take the
+    // update item out of the tray for the whole download and install.
+    tray::hide_update(&app);
     let spawned = std::thread::Builder::new()
         .name("castlight-update-install".into())
         .spawn(move || {
             let handle = app.clone();
-            if updater
-                .install(&|status| emit_status(&handle, status))
-                .is_ok()
-            {
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.stop_driver();
-                    state.flush_settings();
+            match updater.install(&|status| emit_status(&handle, status)) {
+                // Only the thread that actually spawned the setup may quit the
+                // app; a second click reports AlreadyInstalling.
+                Ok(InstallOutcome::Started) => {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.stop_driver();
+                        state.flush_settings();
+                    }
+                    crate::request_quit();
+                    app.exit(0);
                 }
-                crate::request_quit();
-                app.exit(0);
+                Ok(InstallOutcome::AlreadyInstalling) => {}
+                Err(_) => {}
             }
         });
     if let Err(e) = spawned {
@@ -698,6 +834,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
 
     struct TempDir(PathBuf);
 
@@ -917,5 +1054,168 @@ mod tests {
         assert_eq!(status.version.as_deref(), Some(next.as_str()));
         assert_eq!(status.notes.as_deref(), Some("A calmer night."));
         assert!(updater.status().error.is_none());
+    }
+
+    fn next_version() -> String {
+        let current = Version::parse(current_version()).unwrap();
+        format!("{}.{}.0", current.major, current.minor + 1)
+    }
+
+    #[test]
+    fn http_client_is_not_built_until_a_check_needs_it() {
+        let updater = Updater::new();
+        assert!(
+            updater.inner.http.lock().unwrap().is_none(),
+            "Updater::new must not construct the ureq agents"
+        );
+    }
+
+    #[test]
+    fn a_second_install_click_does_not_claim_it_started() {
+        let pair = castlight_sign::generate_keypair();
+        let next = next_version();
+        let updater = Updater::with(pair.public_key().to_owned(), Arc::new(fake_release(&next)));
+        updater.check(true, &|_| {});
+        let before = updater.status();
+        assert_eq!(before.state, UpdateState::Available);
+
+        // Simulate the first install still holding the lock.
+        let _running = updater.inner.installing.lock().unwrap();
+        let outcome = updater.install(&|_| {}).unwrap();
+
+        assert_eq!(outcome, InstallOutcome::AlreadyInstalling);
+        assert_eq!(updater.status().state, UpdateState::Available);
+    }
+
+    struct FailingHttp;
+
+    impl Http for FailingHttp {
+        fn get(&self, _url: &str, _user_agent: &str) -> Result<String, String> {
+            Err("simulated check failure".to_owned())
+        }
+
+        fn download(
+            &self,
+            _url: &str,
+            _user_agent: &str,
+            _dest: &Path,
+            _progress: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<(), String> {
+            Err("simulated download failure".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_failed_automatic_check_does_not_stay_checking() {
+        let pair = castlight_sign::generate_keypair();
+        let updater = Updater::with(pair.public_key().to_owned(), Arc::new(FailingHttp));
+
+        let status = updater.check(false, &|_| {});
+
+        assert_ne!(status.state, UpdateState::Checking);
+        assert_eq!(status.state, UpdateState::Idle);
+        assert_eq!(updater.status().state, UpdateState::Idle);
+    }
+
+    #[test]
+    fn a_failed_automatic_check_keeps_the_previous_available_status() {
+        let pair = castlight_sign::generate_keypair();
+        let next = next_version();
+        let updater = Updater::with(pair.public_key().to_owned(), Arc::new(fake_release(&next)));
+        let available = updater.check(true, &|_| {});
+        assert_eq!(available.state, UpdateState::Available);
+
+        *updater.inner.http.lock().unwrap() = Some(Arc::new(FailingHttp));
+        let status = updater.check(false, &|_| {});
+
+        assert_eq!(status.state, UpdateState::Available);
+        assert_eq!(status.version.as_deref(), Some(next.as_str()));
+    }
+
+    struct BlockingHttp {
+        release: String,
+        entered: Mutex<mpsc::Sender<()>>,
+        proceed: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Http for BlockingHttp {
+        fn get(&self, _url: &str, _user_agent: &str) -> Result<String, String> {
+            self.entered.lock().unwrap().send(()).unwrap();
+            self.proceed.lock().unwrap().recv().unwrap();
+            Ok(self.release.clone())
+        }
+
+        fn download(
+            &self,
+            _url: &str,
+            _user_agent: &str,
+            _dest: &Path,
+            _progress: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<(), String> {
+            Err("not used".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_check_that_finishes_during_an_install_does_not_publish() {
+        let pair = castlight_sign::generate_keypair();
+        let next = next_version();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (proceed_tx, proceed_rx) = mpsc::channel();
+        let http = Arc::new(BlockingHttp {
+            release: fake_release(&next).release,
+            entered: Mutex::new(entered_tx),
+            proceed: Mutex::new(proceed_rx),
+        });
+        let updater = Updater::with(pair.public_key().to_owned(), http);
+
+        let checking = updater.clone();
+        let thread = std::thread::spawn(move || checking.check(false, &|_| {}));
+        entered_rx.recv().unwrap();
+        updater.inner.installing_now.store(true, Ordering::SeqCst);
+        proceed_tx.send(()).unwrap();
+        let status = thread.join().unwrap();
+
+        assert_ne!(status.state, UpdateState::Available);
+        assert_ne!(updater.status().state, UpdateState::Available);
+        assert!(updater.status().version.is_none());
+    }
+
+    #[test]
+    fn update_downloads_use_a_fresh_directory_and_old_ones_are_swept() {
+        let temp = TempDir::new("sweep");
+        let first = create_update_dir_in(temp.path(), "1.2.3").unwrap();
+        let second = create_update_dir_in(temp.path(), "1.2.3").unwrap();
+        assert_ne!(first, second);
+        assert!(first.is_dir());
+        assert!(second.is_dir());
+
+        let unrelated = temp.path().join("unrelated");
+        fs::create_dir(&unrelated).unwrap();
+        let file = temp.path().join("castlight-update-not-a-directory");
+        fs::write(&file, b"keep me").unwrap();
+
+        cleanup_old_downloads_in(temp.path());
+
+        assert!(!first.exists());
+        assert!(!second.exists());
+        assert!(unrelated.is_dir());
+        assert!(file.is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_skips_reparse_points() {
+        let temp = TempDir::new("reparse");
+        let target = temp.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let link = temp.path().join("castlight-update-linked");
+        // Creating a directory symlink needs Developer Mode or elevation; the
+        // test only runs when Windows allows it.
+        if std::os::windows::fs::symlink_dir(&target, &link).is_ok() {
+            cleanup_old_downloads_in(temp.path());
+            assert!(link.exists(), "the reparse point must not be followed");
+            assert!(target.exists());
+        }
     }
 }
