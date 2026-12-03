@@ -12,6 +12,12 @@ pub enum Error {
     NotFound,
     /// A device path that cannot be represented as a C string.
     BadPath,
+    /// Another Castlight process is already streaming frames.
+    AlreadyControlled,
+    /// The driver thread could not be started.
+    Spawn(String),
+    /// The Windows lock that keeps streamers apart could not be created.
+    Lock,
 }
 
 impl fmt::Display for Error {
@@ -20,6 +26,12 @@ impl fmt::Display for Error {
             Error::Hid(e) => write!(f, "HID error: {e}"),
             Error::NotFound => write!(f, "no supported microphone found"),
             Error::BadPath => write!(f, "device path is not valid"),
+            Error::AlreadyControlled => write!(
+                f,
+                "Castlight is already controlling the lights; quit the tray app first"
+            ),
+            Error::Spawn(e) => write!(f, "could not start the streaming thread: {e}"),
+            Error::Lock => write!(f, "could not create the Castlight lighting lock"),
         }
     }
 }

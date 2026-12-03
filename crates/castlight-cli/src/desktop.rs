@@ -100,12 +100,23 @@ fn ask_open_browser<R: BufRead, W: Write>(input: &mut R, out: &mut W) -> io::Res
     }
 }
 
+/// The command that hands `url` to the default browser.
+///
+/// `rundll32 url.dll,FileProtocolHandler` is used instead of `cmd /c start`
+/// because cmd is a shell: it splits the URL at the first `&`, which silently
+/// dropped every issue-form parameter after `?template=...`. rundll32 gets the
+/// URL as one ordinary command-line argument (std quotes it), so the whole
+/// prefilled query string arrives intact.
+#[cfg(windows)]
+fn browser_command(url: &str) -> Command {
+    let mut command = Command::new("rundll32");
+    command.args(["url.dll,FileProtocolHandler", url]);
+    command
+}
+
 #[cfg(windows)]
 fn open_browser(url: &str) -> Result<(), String> {
-    // The empty argument is `start`'s window title; without it `start` treats
-    // a quoted URL as the title and opens nothing.
-    spawn(Command::new("cmd").args(["/c", "start", "", url]))
-        .map_err(|e| format!("could not open the browser: {e}"))
+    spawn(&mut browser_command(url)).map_err(|e| format!("could not open the browser: {e}"))
 }
 
 #[cfg(target_os = "macos")]
@@ -262,6 +273,24 @@ mod tests {
         assert_eq!(desktop.opened.len(), 1);
         assert!(screen.contains("Could not copy the report to the clipboard."));
         assert!(screen.contains(r"C:\Users\me\castlight-probe-report.md"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_browser_command_keeps_the_whole_prefilled_url() {
+        let url = probe::issue_url(MicModel::QuadCast2);
+        let command = browser_command(&url);
+
+        assert_eq!(command.get_program().to_string_lossy(), "rundll32");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["url.dll,FileProtocolHandler", url.as_str()]);
+        // The issue form's model and title live after `&`; cmd used to cut
+        // them off. One argument means the whole URL reaches the handler.
+        assert!(args[1].contains('&'), "{}", args[1]);
+        assert!(args[1].contains("title="), "{}", args[1]);
     }
 
     #[test]

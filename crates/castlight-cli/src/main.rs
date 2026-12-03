@@ -155,13 +155,7 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
             "--max" => max = Some(parse_pct(value()?)?),
             "--phase" => phase = Some(parse_phase(value()?)?),
             "--mic-wave" => mic_wave = true,
-            "--seconds" => {
-                let v = value()?;
-                seconds = Some(
-                    v.parse::<f64>()
-                        .map_err(|_| format!("invalid --seconds `{v}`"))?,
-                );
-            }
+            "--seconds" => seconds = Some(parse_seconds(value()?)?),
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -239,7 +233,7 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
     let (_keep, rx) = mpsc::channel::<()>();
     match seconds {
         Some(s) => {
-            let _ = rx.recv_timeout(Duration::from_secs_f64(s));
+            let _ = rx.recv_timeout(s);
         }
         None => {
             let _ = rx.recv();
@@ -304,5 +298,52 @@ fn parse_speed(v: &str) -> Result<u8, String> {
     match v.parse::<u8>() {
         Ok(n) if (1..=100).contains(&n) => Ok(n),
         _ => Err(format!("`{v}` is not a number from 1 to 100")),
+    }
+}
+
+/// Longest accepted `--seconds`: one day, so a typo cannot run for a year.
+const MAX_SECONDS: f64 = 86_400.0;
+
+/// `--seconds`: a finite, positive duration of at most a day.
+///
+/// `Duration::from_secs_f64` panics on negative, NaN and infinite values, so
+/// they have to be rejected here with an ordinary error message.
+fn parse_seconds(v: &str) -> Result<Duration, String> {
+    let seconds = v
+        .parse::<f64>()
+        .map_err(|_| format!("`{v}` is not a number of seconds from 0 to 86400"))?;
+    if !seconds.is_finite() || seconds <= 0.0 || seconds > MAX_SECONDS {
+        return Err(format!("`{v}` is not a number of seconds from 0 to 86400"));
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_accepts_a_short_positive_duration() {
+        assert_eq!(parse_seconds("0.5").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse_seconds("60").unwrap(), Duration::from_secs(60));
+        assert_eq!(parse_seconds("86400").unwrap(), Duration::from_secs(86_400));
+    }
+
+    #[test]
+    fn seconds_rejects_zero_negative_and_nonsense() {
+        for value in [
+            "0", "-1", "-0.5", "NaN", "nan", "inf", "-inf", "1e999", "x", "",
+        ] {
+            assert!(
+                parse_seconds(value).is_err(),
+                "`{value}` should have been rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn seconds_rejects_more_than_a_day() {
+        assert!(parse_seconds("86400.5").is_err());
+        assert!(parse_seconds("1e10").is_err());
     }
 }

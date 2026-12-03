@@ -96,12 +96,18 @@ impl ZoneEffect {
 
     /// Brightness of this zone at `t`, 0-100.
     pub fn level(self, t: Duration) -> u8 {
+        self.level_at(t.as_secs_f64(), self.period_secs())
+    }
+
+    /// [`ZoneEffect::level`] with the cycle length already computed, so a
+    /// scene that evaluates two zones of one effect only derives it once.
+    fn level_at(self, t: f64, period: f64) -> u8 {
         let (min, max) = self.range();
         if self.effect == Effect::Solid {
             return max;
         }
 
-        let shape = self.shape(t.as_secs_f64()).clamp(0.0, 1.0);
+        let shape = self.shape_at(t, period).clamp(0.0, 1.0);
         let value = f64::from(min) + (f64::from(max) - f64::from(min)) * shape;
         value.round().clamp(0.0, 100.0) as u8
     }
@@ -133,8 +139,7 @@ impl ZoneEffect {
         }
     }
 
-    fn shape(self, t: f64) -> f64 {
-        let period = self.period_secs();
+    fn shape_at(self, t: f64, period: f64) -> f64 {
         let tau = (t / period).fract();
 
         match self.effect {
@@ -260,8 +265,12 @@ impl Scene {
         match *self {
             Scene::Zones { top, bottom } => Some([bottom.level(t), top.level(t)]),
             Scene::Linked { effect, phase } => {
-                let offset = phase.offset(effect.period_secs());
-                Some([effect.level(t), effect.level(t + offset)])
+                let period = effect.period_secs();
+                let later = t + phase.offset(period);
+                Some([
+                    effect.level_at(t.as_secs_f64(), period),
+                    effect.level_at(later.as_secs_f64(), period),
+                ])
             }
             Scene::MicWave => None,
         }

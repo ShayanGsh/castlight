@@ -10,6 +10,7 @@
 pub mod device;
 pub mod driver;
 pub mod effects;
+mod instance;
 pub mod model;
 pub mod probe;
 pub mod protocol;
