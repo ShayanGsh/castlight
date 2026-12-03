@@ -17,8 +17,11 @@ use std::path::{Path, PathBuf};
 /// File name inside the app config directory.
 pub const FILE_NAME: &str = "settings.json";
 
+/// Where a settings file that could not be parsed is kept before the next save.
+pub const BAD_FILE_NAME: &str = "settings.json.bad";
+
 /// Temporary file used to make saving atomic.
-const TEMP_FILE_NAME: &str = "settings.json.tmp";
+pub(crate) const TEMP_FILE_NAME: &str = "settings.json.tmp";
 
 /// Brightness an old settings file gets when it had no `top`.
 const LEGACY_TOP: u8 = 15;
@@ -62,6 +65,8 @@ pub struct LoadedSettings {
     pub settings: Settings,
     /// Whether a settings file was there, whether or not it was valid.
     pub file_existed: bool,
+    /// Whether the file was there but could not be parsed.
+    pub corrupt: bool,
 }
 
 impl Settings {
@@ -89,6 +94,7 @@ impl Settings {
                 return LoadedSettings {
                     settings: Self::default(),
                     file_existed: false,
+                    corrupt: false,
                 };
             }
             Err(e) => {
@@ -99,6 +105,7 @@ impl Settings {
                 return LoadedSettings {
                     settings: Self::default(),
                     file_existed: true,
+                    corrupt: false,
                 };
             }
         };
@@ -107,6 +114,7 @@ impl Settings {
             Ok(settings) => LoadedSettings {
                 settings: settings.clamped(),
                 file_existed: true,
+                corrupt: false,
             },
             Err(e) => {
                 eprintln!(
@@ -116,8 +124,35 @@ impl Settings {
                 LoadedSettings {
                     settings: Self::default(),
                     file_existed: true,
+                    corrupt: true,
                 }
             }
+        }
+    }
+
+    /// Keep a settings file that failed to parse next to the fresh one, so the
+    /// next save cannot silently destroy what was there. An older backup is
+    /// replaced. Never fails: a file that cannot be moved is only logged.
+    pub fn quarantine_corrupt(dir: &Path) {
+        let path = Self::path(dir);
+        let bad = dir.join(BAD_FILE_NAME);
+        // Windows cannot rename over an existing file.
+        if bad.exists() {
+            if let Err(e) = fs::remove_file(&bad) {
+                eprintln!("settings: could not replace {}: {e}", bad.display());
+                return;
+            }
+        }
+        match fs::rename(&path, &bad) {
+            Ok(()) => eprintln!(
+                "settings: kept the unreadable {} as {}",
+                path.display(),
+                bad.display()
+            ),
+            Err(e) => eprintln!(
+                "settings: could not keep the unreadable {}: {e}",
+                path.display()
+            ),
         }
     }
 
@@ -411,7 +446,44 @@ mod tests {
         let dir = TempDir::new();
         fs::write(Settings::path(dir.path()), b"{ not json").unwrap();
 
+        let loaded = Settings::load(dir.path());
+        assert_eq!(loaded.settings, Settings::default());
+        assert!(loaded.corrupt);
+    }
+
+    #[test]
+    fn corrupt_file_is_kept_as_a_backup_before_the_next_save() {
+        let dir = TempDir::new();
+        let path = Settings::path(dir.path());
+        fs::write(&path, b"{ not json").unwrap();
+        // An older backup must be replaced, not kept next to the new one.
+        fs::write(dir.path().join(BAD_FILE_NAME), b"older").unwrap();
+
+        let loaded = Settings::load(dir.path());
+        assert!(loaded.corrupt);
+        Settings::quarantine_corrupt(dir.path());
+
+        assert!(!path.exists());
+        let kept = fs::read(dir.path().join(BAD_FILE_NAME)).unwrap();
+        assert_eq!(kept, b"{ not json");
+
+        // The default save that follows now writes a fresh, readable file.
+        Settings::default().save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).settings, Settings::default());
+        assert_eq!(
+            fs::read(dir.path().join(BAD_FILE_NAME)).unwrap(),
+            b"{ not json"
+        );
+    }
+
+    #[test]
+    fn a_good_file_is_not_quarantined() {
+        let dir = TempDir::new();
+        solid(10, 20).save(dir.path()).unwrap();
+
+        let loaded = Settings::load(dir.path());
+        assert!(!loaded.corrupt);
+        assert!(!dir.path().join(BAD_FILE_NAME).exists());
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::time::Duration;
 use tauri::{
     AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -21,18 +22,17 @@ const TITLE: &str = "Castlight";
 const WIDTH: f64 = 420.0;
 const HEIGHT: f64 = 560.0;
 
+/// The page calls `window_ready` once it has painted; this is the longest the
+/// window stays hidden if the frontend never manages to.
+const SHOW_FALLBACK: Duration = Duration::from_millis(1500);
+
 /// Bring the window up: build it when it was destroyed, otherwise show it.
 pub fn show<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(LABEL) {
         if let Err(e) = window.unminimize() {
             eprintln!("window: could not unminimize: {e}");
         }
-        if let Err(e) = window.show() {
-            eprintln!("window: could not show: {e}");
-        }
-        if let Err(e) = window.set_focus() {
-            eprintln!("window: could not focus: {e}");
-        }
+        reveal(&window);
         return;
     }
 
@@ -78,7 +78,10 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
         .resizable(false)
         .maximizable(false)
         .minimizable(true)
-        .fullscreen(false);
+        .fullscreen(false)
+        // A dark UI must not flash white while the webview loads its first
+        // paint. `window_ready` (or the fallback) shows it.
+        .visible(false);
 
     // A window built at runtime does not pick up the application icon from the
     // bundle, so without this its taskbar button shows the generic icon.
@@ -112,8 +115,43 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
         _ => {}
     });
     start_preview(app);
+    schedule_fallback(app.clone());
 
     Ok(window)
+}
+
+/// Show and focus a window, whichever path brought it up.
+fn reveal<R: Runtime>(window: &WebviewWindow<R>) {
+    if let Err(e) = window.show() {
+        eprintln!("window: could not show: {e}");
+    }
+    if let Err(e) = window.set_focus() {
+        eprintln!("window: could not focus: {e}");
+    }
+}
+
+/// A frontend that fails to load must not leave the window invisible.
+fn schedule_fallback<R: Runtime>(app: AppHandle<R>) {
+    let spawned = std::thread::Builder::new()
+        .name("castlight-window-show".into())
+        .spawn(move || {
+            std::thread::sleep(SHOW_FALLBACK);
+            if let Some(window) = app.get_webview_window(LABEL) {
+                if !window.is_visible().unwrap_or(false) {
+                    reveal(&window);
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("window: could not schedule the show fallback: {e}");
+    }
+}
+
+/// Called by the page after its first render, so the window appears with the
+/// right scene and levels instead of empty controls.
+#[tauri::command]
+pub fn window_ready(window: WebviewWindow) {
+    reveal(&window);
 }
 
 /// Undo a maximize or fullscreen state a fixed-size window must never keep.

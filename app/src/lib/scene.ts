@@ -124,6 +124,19 @@ export function normalizeScene(scene: Scene): Scene {
   throw new Error(`unknown scene mode: ${String(mode)}`);
 }
 
+/**
+ * Like `normalizeScene`, but returns `null` for a shape this build cannot use
+ * instead of throwing. Startup uses this so an unreadable saved scene can be
+ * reported without being replaced by the defaults.
+ */
+export function parseScene(value: unknown): Scene | null {
+  try {
+    return normalizeScene(value as Scene);
+  } catch {
+    return null;
+  }
+}
+
 /** The highest level each zone reaches, used when no frames arrive. */
 export function peakLevels(scene: Scene): Levels {
   if (scene.mode === "mic_wave") return { bottom: 0, top: 0 };

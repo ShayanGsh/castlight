@@ -102,6 +102,12 @@ struct Inner {
 
 impl AppState {
     pub fn new(config_dir: PathBuf, loaded: LoadedSettings) -> Self {
+        // The next save would replace a file this build could not parse, so
+        // keep it aside first.
+        if loaded.corrupt {
+            Settings::quarantine_corrupt(&config_dir);
+        }
+
         let running = crate::updater::current_version();
         let mut settings = loaded.settings.clamped();
         // A file without the field means an older Castlight ran, while no file
@@ -186,9 +192,12 @@ impl AppState {
         }
     }
 
-    /// The version to announce once, after an update replaced the app.
-    pub fn updated_note(&self) -> Option<String> {
-        self.lock().updated.clone()
+    /// Take the version to announce once, after an update replaced the app.
+    ///
+    /// The note belongs to one window: closing that window (or dismissing the
+    /// banner) must not let the next one show it again.
+    pub fn take_updated_note(&self) -> Option<String> {
+        self.lock().updated.take()
     }
 
     /// Apply a scene to the device, keep it in memory and persist it.
@@ -302,5 +311,71 @@ pub fn set_scene(state: tauri::State<'_, AppState>, scene: Scene) -> Result<(), 
 
 #[tauri::command]
 pub fn get_updated_note(state: tauri::State<'_, AppState>) -> Option<String> {
-    state.updated_note()
+    state.take_updated_note()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "castlight-commands-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_updated_note_is_reported_only_once() {
+        let dir = TempDir::new();
+        // A file from an older build stores no version, so this launch is newer.
+        fs::write(Settings::path(dir.path()), br#"{ "top": 10 }"#).unwrap();
+        let loaded = Settings::load(dir.path());
+        let state = AppState::new(dir.path().to_path_buf(), loaded);
+
+        let note = state.take_updated_note();
+        assert_eq!(note.as_deref(), Some(crate::updater::current_version()));
+        assert_eq!(state.take_updated_note(), None);
+    }
+
+    #[test]
+    fn a_corrupt_file_is_kept_before_the_first_save() {
+        let dir = TempDir::new();
+        fs::write(Settings::path(dir.path()), b"{ not json").unwrap();
+        let loaded = Settings::load(dir.path());
+        assert!(loaded.corrupt);
+
+        let state = AppState::new(dir.path().to_path_buf(), loaded);
+        state.flush_settings();
+
+        assert!(!Settings::load(dir.path()).corrupt);
+        assert_eq!(
+            fs::read(dir.path().join(crate::settings::BAD_FILE_NAME)).unwrap(),
+            b"{ not json"
+        );
+        assert_eq!(
+            Settings::load(dir.path()).settings.scene,
+            Settings::default().scene
+        );
+    }
 }

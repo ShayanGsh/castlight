@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import { invoke, listenEvent, openExternal } from "./lib/backend";
   import { parseNotes, type InlineToken } from "./lib/notes";
@@ -10,7 +10,7 @@
     EFFECTS,
     clampInt,
     normalizeEffect,
-    normalizeScene,
+    parseScene,
     peakLevels,
     type EffectName,
     type Levels,
@@ -73,6 +73,8 @@
 
   /** Frames arrive about 18 times a second; this gap means they stopped. */
   const LEVEL_STALE_MS = 300;
+  /** How often the one staleness check looks while frames are arriving. */
+  const LEVEL_CHECK_MS = 100;
   /** Where to read how to add support for a model Castlight cannot drive yet. */
   const SUPPORT_URL =
     "https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md";
@@ -83,7 +85,15 @@
 
   /** Live per-frame levels; `null` means no frame arrived within the stale gap. */
   let live = $state<Levels | null>(null);
-  let staleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the last frame arrived, on the performance clock. */
+  let levelsAt = 0;
+  /** The single interval that notices stale frames, running only while visible. */
+  let levelsWatch: ReturnType<typeof setInterval> | null = null;
+
+  /** False until the backend has answered, so no invented values paint. */
+  let loaded = $state(false);
+  /** A short line for a saved scene this build could not read. */
+  let sceneNotice = $state("");
 
   let mode = $state<LightingMode>("zones");
   let selectedZone = $state<ZoneKey>("top");
@@ -93,11 +103,20 @@
   });
   let linked = $state<ZoneEffect>(normalizeEffect({ effect: "solid", max: 100 }));
   let phase = $state<Phase>("sync");
+  /** The separate zones as they were before linking, restored on unlink. */
+  let zonesBeforeLink: Record<ZoneKey, ZoneEffect> | null = null;
 
   /** The mic's wave is an overlay: the last Castlight scene stays underneath. */
   let wave = $state(false);
   /** Session-only tab choice; always starts on brightness. */
   let tab = $state<Tab>("brightness");
+
+  /** Sliders can fire far faster than a frame; only the latest scene is sent. */
+  let pendingScene: Scene | null = null;
+  let sceneFrame: number | null = null;
+  let sceneTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The last scene handed to the backend, to skip an unchanged send. */
+  let sentScene = "";
 
   // A `get_scene` snapshot that arrives after the user touches a control must
   // never repaint the UI; the user's values already went to the backend.
@@ -113,6 +132,8 @@
   let appVersion = $state("");
   let checkUpdates = $state(true);
   let settingsOpen = $state(false);
+  let settingsPanel = $state<HTMLElement | null>(null);
+  let gearButton = $state<HTMLButtonElement | null>(null);
   let notesOpen = $state(false);
   /** Set while a manual check is in flight, so its result can be reported. */
   let checkRequested = $state(false);
@@ -136,18 +157,41 @@
   let updateProgress = $derived(
     Math.min(100, Math.max(0, Math.round(update.progress ?? 0))),
   );
+  /**
+   * What a screen reader hears for the updater. Download percentages change
+   * dozens of times and must stay out of live regions, so this only names the
+   * start and the finish of an update.
+   */
+  let updateAnnouncement = $derived.by(() => {
+    switch (update.state) {
+      case "available":
+        return `Castlight ${update.version ?? "update"} is available.`;
+      case "downloading":
+        return `Downloading Castlight ${update.version ?? "update"}.`;
+      case "ready":
+        return "Update ready. Restarting.";
+      case "error":
+        return update.error ?? "The update could not be installed.";
+      default:
+        return "";
+    }
+  });
 
   let currentScene = $derived.by(buildScene);
   let activeEffect = $derived(mode === "linked" ? linked : zones[selectedZone]);
   let scopeLabel = $derived(
     mode === "zones" ? (selectedZone === "top" ? "Top" : "Bottom") : "Both zones",
   );
+  // Nothing is drawn from made-up values: until the backend answers, the
+  // preview stays dark and the controls keep their space but show no values.
   let displayLevels = $derived(
-    wave ? { top: 0, bottom: 0 } : (live ?? peakLevels(currentScene)),
+    !loaded || wave
+      ? { top: 0, bottom: 0 }
+      : (live ?? peakLevels(currentScene)),
   );
-  // Without a mic there is still a scene to preview; the status line says why
-  // nothing is connected. An unsupported model keeps its own dark outline.
-  let previewModel = $derived(model ?? "quadcast2");
+  // Only a detected model gets the named outline; a missing or unknown model
+  // keeps the dimmed placeholder, which must not claim to be a QuadCast 2.
+  let previewModel = $derived(model);
 
   /** A known mic is connected but Castlight cannot drive it yet. */
   let unsupported = $derived(model !== null && !supported);
@@ -194,47 +238,126 @@
     };
   }
 
-  /** `set_scene` is cheap and saving is debounced in Rust, so send every step. */
+  /**
+   * Hand the scene over at most once per frame. Slider input can fire several
+   * times between paints; only the latest value is worth sending, and a value
+   * that matches what the backend already has is skipped. The timer is a
+   * fallback for a webview that paused animation frames.
+   */
+  function sendScene() {
+    if (sceneFrame !== null) {
+      cancelAnimationFrame(sceneFrame);
+      sceneFrame = null;
+    }
+    if (sceneTimer !== null) {
+      clearTimeout(sceneTimer);
+      sceneTimer = null;
+    }
+
+    const scene = pendingScene;
+    pendingScene = null;
+    if (!scene) return;
+
+    const key = JSON.stringify(scene);
+    if (key === sentScene) return;
+    sentScene = key;
+    invoke("set_scene", { scene }).catch((error: unknown) => {
+      // Let an identical value be tried again next time.
+      sentScene = "";
+      console.warn("set_scene failed", error);
+    });
+  }
+
+  /**
+   * Every caller is a deliberate user change, so this is also the point where
+   * an unreadable saved scene may be replaced.
+   */
   function apply() {
     touched = true;
-    invoke("set_scene", { scene: buildScene() }).catch((error: unknown) =>
-      console.warn("set_scene failed", error),
-    );
+    sceneNotice = "";
+    pendingScene = buildScene();
+    if (sceneFrame !== null) return;
+    sceneFrame = requestAnimationFrame(sendScene);
+    sceneTimer = setTimeout(sendScene, 100);
   }
 
-  function adoptScene(scene: Scene) {
-    const next = normalizeScene(scene);
+  /**
+   * Take over the backend's scene. Returns `false` when this build cannot make
+   * sense of it, in which case nothing has been changed.
+   */
+  function adoptScene(raw: unknown): boolean {
+    const next = parseScene(raw);
+    if (!next) return false;
+
     if (next.mode === "mic_wave") {
       wave = true;
-      clearStale();
-      live = null;
-      return;
+      clearLevels();
+    } else {
+      wave = false;
+      if (next.mode === "linked") {
+        mode = "linked";
+        linked = cloneEffect(next.effect);
+        phase = next.phase;
+      } else {
+        mode = "zones";
+        zones = cloneZones({ top: next.top, bottom: next.bottom });
+      }
     }
 
-    wave = false;
-    if (next.mode === "linked") {
-      mode = "linked";
-      linked = cloneEffect(next.effect);
-      phase = next.phase;
-    } else {
-      mode = "zones";
-      zones = cloneZones({ top: next.top, bottom: next.bottom });
-    }
+    // Treat the adopted scene as already sent, so an unchanged rebuild is
+    // not needlessly written back.
+    sentScene = JSON.stringify(buildScene());
+    return true;
   }
 
-  function clearStale() {
-    if (staleTimer === null) return;
-    clearTimeout(staleTimer);
-    staleTimer = null;
+  function stopLevelWatch() {
+    if (levelsWatch === null) return;
+    clearInterval(levelsWatch);
+    levelsWatch = null;
+  }
+
+  function clearLevels() {
+    live = null;
+    stopLevelWatch();
+  }
+
+  function watchLevels() {
+    if (levelsWatch !== null || document.hidden) return;
+    levelsWatch = setInterval(checkLevels, LEVEL_CHECK_MS);
+  }
+
+  /** The one staleness check: no timer per frame, and no writes when equal. */
+  function checkLevels() {
+    if (document.hidden) {
+      stopLevelWatch();
+      return;
+    }
+    if (live !== null && performance.now() - levelsAt >= LEVEL_STALE_MS) {
+      live = null;
+    }
+    if (live === null) stopLevelWatch();
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      // Hidden frames are not drawn; start clean when the window returns.
+      clearLevels();
+    } else if (live !== null) {
+      watchLevels();
+    }
   }
 
   function acceptLevels(payload: Levels) {
+    levelsAt = performance.now();
+    if (
+      live !== null &&
+      live.top === payload.top &&
+      live.bottom === payload.bottom
+    ) {
+      return;
+    }
     live = payload;
-    clearStale();
-    staleTimer = setTimeout(() => {
-      live = null;
-      staleTimer = null;
-    }, LEVEL_STALE_MS);
+    watchLevels();
   }
 
   /** Applies a change to whichever effect the current mode shows. */
@@ -255,18 +378,24 @@
     updateActive({ effect });
   }
 
-  /** Brightness on the brightness tab only moves a zone's high value. */
+  /**
+   * Brightness on the brightness tab is the effect's high value. Dragging it
+   * under the effect's low value brings the low value down with it instead of
+   * stopping the slider at the low value.
+   */
   function setZoneMax(zone: ZoneKey, value: number) {
     if (wave) return;
-    const max = Math.max(clampInt(value, 0, 100), zones[zone].min);
-    zones[zone] = { ...zones[zone], max };
+    const max = clampInt(value, 0, 100);
+    const min = Math.min(zones[zone].min, max);
+    zones[zone] = { ...zones[zone], min, max };
     apply();
   }
 
   function setLinkedBrightness(value: number) {
     if (wave) return;
-    const max = Math.max(clampInt(value, 0, 100), linked.min);
-    linked = { ...linked, max };
+    const max = clampInt(value, 0, 100);
+    const min = Math.min(linked.min, max);
+    linked = { ...linked, min, max };
     apply();
   }
 
@@ -289,8 +418,7 @@
   function chooseWave() {
     if (wave) return;
     wave = true;
-    clearStale();
-    live = null;
+    clearLevels();
     apply();
   }
 
@@ -310,10 +438,14 @@
     touched = true;
 
     if (next === "linked") {
+      // Keep what each zone looked like; unlike restores exactly that rather
+      // than copying the linked effect over both.
+      zonesBeforeLink = cloneZones(zones);
       linked = cloneEffect(zones[selectedZone]);
       mode = "linked";
     } else {
-      zones = cloneZones({ top: linked, bottom: linked });
+      zones = cloneZones(zonesBeforeLink ?? { top: linked, bottom: linked });
+      zonesBeforeLink = null;
       mode = "zones";
     }
     apply();
@@ -396,11 +528,10 @@
   }
 
   function retryUpdate() {
-    if (update.version) {
-      installUpdate();
-    } else {
-      checkNow();
-    }
+    // Always start over with a fresh check: repeating a failed install can
+    // repeat a permanent failure (bad signature, updates disabled) forever.
+    // If the update is still there, the banner offers it again.
+    checkNow();
   }
 
   function toggleCheckUpdates() {
@@ -428,12 +559,130 @@
     });
   }
 
+  function toggleSettings() {
+    settingsOpen = !settingsOpen;
+  }
+
+  function closeSettings() {
+    if (!settingsOpen) return;
+    settingsOpen = false;
+    // The panel is about to disappear; put focus back where it came from.
+    setTimeout(() => gearButton?.focus(), 0);
+  }
+
+  /** A click anywhere outside the panel (or the gear) closes it. */
+  function onWindowPointerDown(event: PointerEvent) {
+    if (!settingsOpen) return;
+    const target = event.target as Node | null;
+    if (!target) return;
+    if (settingsPanel?.contains(target) || gearButton?.contains(target)) return;
+    closeSettings();
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && settingsOpen) {
+      event.preventDefault();
+      closeSettings();
+    }
+  }
+
+  function onTabKeydown(event: KeyboardEvent) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    tab = tab === "brightness" ? "effects" : "brightness";
+    // Roving tabindex: focus follows the selected tab.
+    setTimeout(
+      () => document.getElementById(`tab-${tab}`)?.focus(),
+      0,
+    );
+  }
+
+  // Moving focus into the panel on open is what makes it usable from the
+  // keyboard; closing puts it back on the gear.
+  $effect(() => {
+    if (!settingsOpen) return;
+    const panel = settingsPanel;
+    if (!panel) return;
+    panel.querySelector<HTMLElement>("button, input, [href]")?.focus();
+  });
+
   onMount(() => {
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
     let unlistenLevels: UnlistenFn | undefined;
     let unlistenUpdate: UnlistenFn | undefined;
     let gotStatus = false;
+    let stateResolved = false;
+    let sceneResolved = false;
+    let readySent = false;
+
+    /**
+     * The window was built hidden. Show it after both snapshots have landed,
+     * so its first visible frame already has the right values; the backend's
+     * fallback covers a frontend that never gets here.
+     */
+    const settle = () => {
+      if (disposed || !stateResolved || !sceneResolved) return;
+      loaded = true;
+      if (readySent) return;
+      readySent = true;
+      void tick().then(() =>
+        invoke("window_ready").catch((error: unknown) =>
+          console.warn("window_ready failed", error),
+        ),
+      );
+    };
+
+    const stateLoaded = () => {
+      stateResolved = true;
+      settle();
+    };
+
+    const sceneLoaded = () => {
+      sceneResolved = true;
+      settle();
+    };
+
+    const loadState = async () => {
+      try {
+        const state = await invoke<StateDto>("get_state");
+        checkUpdates = state.check_updates;
+        // A status event that arrived meanwhile is newer than this snapshot.
+        if (!gotStatus) {
+          applyStatus({
+            connected: state.connected,
+            supported: state.supported,
+            detail: state.detail,
+            model: state.model,
+            model_name: state.model_name,
+          });
+        }
+      } catch (error: unknown) {
+        detail = `Backend unavailable: ${String(error)}`;
+      } finally {
+        stateLoaded();
+      }
+    };
+
+    const loadScene = () => {
+      invoke<Scene>("get_scene")
+        .then((scene) => {
+          if (disposed || touched) return;
+          if (!adoptScene(scene)) {
+            sceneNotice =
+              "The saved lighting could not be read. Your next change will replace it.";
+            console.warn("get_scene returned a scene this build does not know");
+          }
+        })
+        .catch((error: unknown) => {
+          // The UI keeps its placeholder values and nothing is sent back, so
+          // the saved scene survives until the user deliberately changes it.
+          sceneNotice =
+            "The saved lighting could not be read. Your next change will replace it.";
+          console.warn("get_scene failed", error);
+        })
+        .finally(sceneLoaded);
+    };
 
     void (async () => {
       try {
@@ -459,24 +708,9 @@
           return;
         }
 
-        const state = await invoke<StateDto>("get_state");
-        checkUpdates = state.check_updates;
-        // A status event that arrived meanwhile is newer than this snapshot.
-        if (!gotStatus) {
-          applyStatus({
-            connected: state.connected,
-            supported: state.supported,
-            detail: state.detail,
-            model: state.model,
-            model_name: state.model_name,
-          });
-        }
-
-        invoke<Scene>("get_scene")
-          .then((scene) => {
-            if (!disposed && !touched) adoptScene(scene);
-          })
-          .catch((error: unknown) => console.warn("get_scene failed", error));
+        // Run the two snapshots together; neither waits for the other.
+        void loadState();
+        loadScene();
 
         invoke<string>("get_app_version")
           .then((version) => {
@@ -501,18 +735,30 @@
           );
       } catch (error: unknown) {
         detail = `Backend unavailable: ${String(error)}`;
+        stateLoaded();
+        sceneLoaded();
       }
     })();
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       disposed = true;
       unlisten?.();
       unlistenLevels?.();
       unlistenUpdate?.();
-      clearStale();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      stopLevelWatch();
+      if (sceneFrame !== null) cancelAnimationFrame(sceneFrame);
+      if (sceneTimer !== null) clearTimeout(sceneTimer);
     };
   });
 </script>
+
+<svelte:window
+  onpointerdown={onWindowPointerDown}
+  onkeydown={onWindowKeydown}
+/>
 
 {#snippet inlineNotes(tokens: InlineToken[])}
   {#each tokens as token, index (index)}
@@ -535,6 +781,8 @@
 {/snippet}
 
 <main class="window">
+  <p class="sr-only" aria-live="polite">{updateAnnouncement}</p>
+
   {#if updatedTo && !updatedDismissed}
     <section class="banner" aria-live="polite">
       <div class="banner-row">
@@ -570,11 +818,7 @@
   {/if}
 
   {#if showUpdateBanner}
-    <section
-      class="banner"
-      class:is-error={update.state === "error"}
-      aria-live="polite"
-    >
+    <section class="banner" class:is-error={update.state === "error"}>
       {#if update.state === "available"}
         <div class="banner-row">
           <p class="banner-text">
@@ -653,7 +897,7 @@
       {/if}
       <span class="status" class:is-on={connected}>
         <span class="dot" aria-hidden="true"></span>
-        <span>{statusLabel}</span>
+        <span aria-live="polite">{statusLabel}</span>
       </span>
       <button
         type="button"
@@ -662,7 +906,8 @@
         aria-label="Settings"
         aria-expanded={settingsOpen}
         aria-controls="settings-panel"
-        onclick={() => (settingsOpen = !settingsOpen)}
+        bind:this={gearButton}
+        onclick={toggleSettings}
       >
         <svg
           viewBox="0 0 20 20"
@@ -684,14 +929,19 @@
     </header>
 
     {#if settingsOpen}
-      <aside id="settings-panel" class="settings" aria-label="Settings">
+      <aside
+        id="settings-panel"
+        class="settings"
+        aria-label="Settings"
+        bind:this={settingsPanel}
+      >
       <div class="settings-head">
         <h2 class="settings-title">Settings</h2>
         <button
           type="button"
           class="settings-close"
           aria-label="Close settings"
-          onclick={() => (settingsOpen = false)}
+          onclick={closeSettings}
         >
           <svg
             viewBox="0 0 20 20"
@@ -749,26 +999,42 @@
     <div class="tabs" role="tablist" aria-label="Lighting controls">
       <button
         type="button"
+        id="tab-brightness"
         role="tab"
         class:on={tab === "brightness"}
         aria-selected={tab === "brightness"}
+        aria-controls="panel-brightness"
+        tabindex={tab === "brightness" ? 0 : -1}
         onclick={() => (tab = "brightness")}
+        onkeydown={onTabKeydown}
       >
         Brightness
       </button>
       <button
         type="button"
+        id="tab-effects"
         role="tab"
         class:on={tab === "effects"}
         aria-selected={tab === "effects"}
+        aria-controls="panel-effects"
+        tabindex={tab === "effects" ? 0 : -1}
         onclick={() => (tab = "effects")}
+        onkeydown={onTabKeydown}
       >
         Effects
       </button>
     </div>
   {/if}
 
-  <div class="preview" class:is-compact={!unsupported && tab === "effects"}>
+  {#if sceneNotice}
+    <p class="scene-notice" role="status">{sceneNotice}</p>
+  {/if}
+
+  <div
+    class="preview"
+    class:is-compact={!unsupported && tab === "effects"}
+    class:is-pending={!loaded}
+  >
     <MicPreview
       model={previewModel}
       {modelName}
@@ -778,7 +1044,7 @@
     />
   </div>
 
-  <div class="controls">
+  <div class="controls" class:is-pending={!loaded}>
     {#if unsupported}
       <section class="support">
         <h2 class="support-title">{modelName ?? "This mic"} detected</h2>
@@ -789,7 +1055,14 @@
           How to help
         </button>
       </section>
-    {:else if tab === "brightness"}
+    {:else}
+      <div
+        id="panel-brightness"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tab-brightness"
+        hidden={tab !== "brightness"}
+      >
       <section class="card">
         {#if mode === "linked"}
           <div class="control">
@@ -858,7 +1131,15 @@
           {/if}
         {/if}
       </section>
-    {:else}
+      </div>
+
+      <div
+        id="panel-effects"
+        class="panel"
+        role="tabpanel"
+        aria-labelledby="tab-effects"
+        hidden={tab !== "effects"}
+      >
       <section class="card">
         <div class="row">
           <span class="link-label">Effect for</span>
@@ -1009,6 +1290,7 @@
           </div>
         </section>
       {/if}
+      </div>
     {/if}
   </div>
 
@@ -1341,28 +1623,15 @@
     background: var(--cl-ok);
   }
 
+  /* A static ring: the old infinite pulse kept a compositor animation alive
+     for as long as the mic stayed connected. */
   .is-on .dot::after {
     content: "";
     position: absolute;
-    inset: 0;
+    inset: -3px;
+    border: 1px solid var(--cl-ok);
     border-radius: 50%;
-    background: var(--cl-ok);
-    animation: status-pulse 2s var(--cl-ease) infinite;
-  }
-
-  @keyframes status-pulse {
-    0% {
-      transform: scale(1);
-      opacity: 0.45;
-    }
-    70% {
-      transform: scale(2.4);
-      opacity: 0;
-    }
-    100% {
-      transform: scale(2.4);
-      opacity: 0;
-    }
+    opacity: 0.35;
   }
 
   .gear {
@@ -1535,6 +1804,13 @@
     min-height: 104px;
   }
 
+  /* Before the backend answers there are no values to show. Keeping the boxes
+     invisible reserves their exact space, so nothing jumps into view. */
+  .preview.is-pending,
+  .controls.is-pending {
+    visibility: hidden;
+  }
+
   .tabs {
     display: flex;
     flex: none;
@@ -1580,6 +1856,41 @@
     overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--cl-line-strong) transparent;
+  }
+
+  /* One panel per tab; the hidden one takes no room and keeps its own ids. */
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cl-space-2);
+    min-height: 0;
+  }
+
+  .panel[hidden] {
+    display: none;
+  }
+
+  .scene-notice {
+    flex: none;
+    padding: var(--cl-space-2) var(--cl-space-3);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-md);
+    background: var(--cl-surface);
+    color: var(--cl-text-muted);
+    font-size: var(--cl-text-xs);
+    line-height: 1.4;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .card {
@@ -1922,10 +2233,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .is-on .dot::after {
-      animation: none;
-    }
-
     .progress span,
     .tabs button,
     .seg button,

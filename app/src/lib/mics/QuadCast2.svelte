@@ -54,9 +54,17 @@
     bottom?: number;
     mode?: Mode;
     finish?: Finish;
+    /** What assistive technology calls the drawing; overridden for unknowns. */
+    label?: string;
   }
 
-  let { top = 0, bottom = 0, mode = "custom", finish = "black" }: Props = $props();
+  let {
+    top = 0,
+    bottom = 0,
+    mode = "custom",
+    finish = "black",
+    label = "HyperX QuadCast 2 microphone",
+  }: Props = $props();
 
   const uid = `q2-${++instances}`;
 
@@ -95,7 +103,7 @@
   class:finish-frost={finish === "frost"}
   viewBox="0 0 200 385"
   role="img"
-  aria-label="HyperX QuadCast 2 microphone"
+  aria-label={label}
 >
   <defs>
     <!-- Cylindrical shading: highlight on the left third, darker right edge. -->
@@ -542,10 +550,9 @@
   }
 
   /* Zone levels arrive every frame, so every glow layer follows its prop
-     immediately. A transition here would lag behind the mic. */
-  .bloom-layer {
-    will-change: opacity;
-  }
+     immediately. A transition here would lag behind the mic. The layers are
+     not promoted with will-change: that kept a compositor layer alive for the
+     whole run for a few opacity writes a second. */
 
   /* Idle mode: the mic's built-in wave runs through the top and bottom
      zones at once, the two bands easing in opposite directions. */

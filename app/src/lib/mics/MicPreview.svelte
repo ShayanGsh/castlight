@@ -42,7 +42,13 @@
     </div>
   {:else}
     <div class="stage is-unknown">
-      <QuadCast2 top={0} bottom={0} mode="custom" {finish} />
+      <QuadCast2
+        top={0}
+        bottom={0}
+        mode="custom"
+        {finish}
+        label={modelName ? `${modelName} microphone` : "No microphone connected"}
+      />
     </div>
     <p class="note">{modelName ?? "No mic connected"}</p>
   {/if}
@@ -74,8 +80,9 @@
     background: var(--cl-glow-2);
     filter: blur(34px);
     pointer-events: none;
-    /* Levels arrive every frame; easing this would drift behind the mic. */
-    will-change: opacity;
+    /* Levels arrive every frame; easing this would drift behind the mic.
+       No permanent will-change: the blur already has its own layer, and
+       promoting it forever only costs memory. */
   }
 
   .wash.top {

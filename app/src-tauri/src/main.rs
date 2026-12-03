@@ -105,7 +105,8 @@ fn main() {
             updater::install_update,
             updater::set_check_updates,
             updater::get_app_version,
-            commands::get_updated_note
+            commands::get_updated_note,
+            window::window_ready
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

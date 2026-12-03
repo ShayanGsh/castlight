@@ -6,6 +6,8 @@
  *   #wave          the mic's built-in wave
  *   #update        an update is available, with Markdown release notes
  *   #updated       the one-time note shown after an update
+ *   #unknown       a saved scene this build cannot read
+ *   #slow          the snapshots take a moment, like a cold start
  *
  * Levels are generated at the driver's frame rate from the same shape maths,
  * so the preview behaves like the real app while the scene changes.
@@ -23,7 +25,14 @@ interface UpdateStatus {
   error?: string;
 }
 
-type Scenario = "connected" | "disconnected" | "update" | "updated" | "wave";
+type Scenario =
+  | "connected"
+  | "disconnected"
+  | "update"
+  | "updated"
+  | "wave"
+  | "unknown"
+  | "slow";
 
 const SCENARIOS: readonly Scenario[] = [
   "connected",
@@ -31,6 +40,8 @@ const SCENARIOS: readonly Scenario[] = [
   "update",
   "updated",
   "wave",
+  "unknown",
+  "slow",
 ];
 
 const scenario: Scenario = (() => {
@@ -50,6 +61,8 @@ let scene: Scene =
       };
 
 let checkUpdates = true;
+/** The one-time note is consumed by the first window that asks for it. */
+let updatedNote: string | null = scenario === "updated" ? "0.3.0" : null;
 
 /** A release body with every note feature the banner understands. */
 const RELEASE_NOTES = [
@@ -90,6 +103,7 @@ const COMMAND_ARGS: Readonly<Record<string, readonly string[]>> = {
   set_check_updates: ["enabled"],
   get_app_version: [],
   get_updated_note: [],
+  window_ready: [],
 };
 
 /**
@@ -232,10 +246,19 @@ export async function invoke<T>(
 ): Promise<T> {
   checkArgs(command, args);
 
+  if (
+    scenario === "slow" &&
+    (command === "get_state" || command === "get_scene")
+  ) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1200));
+  }
+
   switch (command) {
     case "get_state":
       return stateDto() as T;
     case "get_scene":
+      // An unknown mode stands in for a scene written by a newer build.
+      if (scenario === "unknown") return { mode: "future" } as unknown as T;
       return normalizeScene(scene) as T;
     case "set_scene":
       scene = readScene(args.scene);
@@ -255,8 +278,13 @@ export async function invoke<T>(
       return undefined as T;
     case "get_app_version":
       return "0.3.0-mock" as T;
-    case "get_updated_note":
-      return (scenario === "updated" ? "0.3.0" : null) as T;
+    case "get_updated_note": {
+      const note = updatedNote;
+      updatedNote = null;
+      return note as T;
+    }
+    case "window_ready":
+      return undefined as T;
     case "get_update_status":
       return updateStatus as T;
     case "check_for_updates":

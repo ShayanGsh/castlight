@@ -14,9 +14,12 @@ use std::time::{Duration, Instant};
 /// How long the settings have to stay unchanged before they are written.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 
-/// Longest the writer sleeps while there is nothing to do. Only bounds how
-/// quickly a dropped [`Saver`] is noticed, not how fast saves happen.
-const IDLE_WAIT: Duration = Duration::from_secs(60);
+/// How long to wait before trying a failed write again.
+const RETRY_WAIT: Duration = Duration::from_secs(1);
+
+/// How many times one value is tried before it is dropped. Bounded so a disk
+/// that stays unwritable can never keep the writer alive forever.
+const MAX_ATTEMPTS: u32 = 5;
 
 enum Message {
     /// Remember `settings` and push the deadline back.
@@ -80,45 +83,74 @@ impl Drop for Saver {
 
 fn run(dir: PathBuf, rx: Receiver<Message>) {
     let mut pending: Option<Settings> = None;
+    let mut attempts: u32 = 0;
     let mut deadline: Option<Instant> = None;
 
     loop {
-        let wait = match deadline {
-            Some(deadline) => deadline.saturating_duration_since(Instant::now()),
-            None => IDLE_WAIT,
+        // With nothing left to write there is no reason to wake up: block
+        // until a message arrives.
+        let received = match deadline {
+            Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            None => match rx.recv() {
+                Ok(message) => Ok(message),
+                Err(_) => break,
+            },
         };
 
-        match rx.recv_timeout(wait) {
+        match received {
             Ok(Message::Schedule(settings)) => {
                 // Restart the quiet period, but not for a value that is
                 // already waiting to be written.
                 if pending.as_ref() != Some(&settings) {
                     pending = Some(settings);
+                    attempts = 0;
                     deadline = Some(Instant::now() + DEBOUNCE);
                 }
             }
             Ok(Message::Flush(ack)) => {
-                write(&dir, pending.take());
-                deadline = None;
+                // A retry may be waiting; try now, but never hold up quit.
+                deadline = attempt(&dir, &mut pending, &mut attempts);
                 let _ = ack.send(());
             }
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
-                write(&dir, pending.take());
-                deadline = None;
+                deadline = attempt(&dir, &mut pending, &mut attempts);
             }
         }
     }
 
-    write(&dir, pending.take());
+    let _ = attempt(&dir, &mut pending, &mut attempts);
 }
 
-/// Save `settings` if there are any. Failures are logged, never fatal: the app
-/// keeps working with the values it holds in memory.
-fn write(dir: &std::path::Path, settings: Option<Settings>) {
-    if let Some(settings) = settings {
-        if let Err(e) = settings.save(dir) {
-            eprintln!("settings: could not save: {e}");
+/// Try to save the pending value once. On success it is dropped. On failure it
+/// is kept for another try, unless the retry budget is used up; the returned
+/// instant is when the next try is due.
+fn attempt(
+    dir: &std::path::Path,
+    pending: &mut Option<Settings>,
+    attempts: &mut u32,
+) -> Option<Instant> {
+    let settings = pending.take()?;
+    match settings.save(dir) {
+        Ok(()) => {
+            *attempts = 0;
+            None
+        }
+        Err(e) => {
+            *attempts += 1;
+            if *attempts >= MAX_ATTEMPTS {
+                eprintln!(
+                    "settings: could not save after {MAX_ATTEMPTS} tries: {e}; keeping the value in memory"
+                );
+                None
+            } else {
+                eprintln!(
+                    "settings: could not save: {e}; retrying in {}s",
+                    RETRY_WAIT.as_secs()
+                );
+                *pending = Some(settings);
+                Some(Instant::now() + RETRY_WAIT)
+            }
         }
     }
 }
@@ -231,6 +263,66 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn a_transient_write_failure_is_retried() {
+        let dir = TempDir::new("retry");
+        // A directory where the temporary file must go makes the first save
+        // fail the way a briefly locked file would.
+        let blocker = dir.path().join(crate::settings::TEMP_FILE_NAME);
+        fs::create_dir(&blocker).unwrap();
+
+        let wanted = Settings {
+            scene: Scene::solid(3, 4),
+            ..Settings::default()
+        };
+        let mut pending = Some(wanted.clone());
+        let mut attempts = 0;
+
+        assert!(attempt(dir.path(), &mut pending, &mut attempts).is_some());
+        assert_eq!(attempts, 1);
+        assert_eq!(pending, Some(wanted.clone()));
+
+        fs::remove_dir(&blocker).unwrap();
+        assert!(attempt(dir.path(), &mut pending, &mut attempts).is_none());
+        assert_eq!(attempts, 0);
+        assert!(pending.is_none());
+        assert_eq!(Settings::load(dir.path()).settings, wanted);
+    }
+
+    #[test]
+    fn a_persistent_failure_gives_up_after_the_retry_budget() {
+        let dir = TempDir::new("give-up");
+        // A plain file where the config directory should be fails every save.
+        let blocked = dir.path().join("not-a-directory");
+        fs::write(&blocked, b"x").unwrap();
+
+        let mut pending = Some(Settings::default());
+        let mut attempts = 0;
+
+        for expected in 1..MAX_ATTEMPTS {
+            assert!(attempt(&blocked, &mut pending, &mut attempts).is_some());
+            assert_eq!(attempts, expected);
+            assert!(pending.is_some());
+        }
+        assert!(attempt(&blocked, &mut pending, &mut attempts).is_none());
+        assert_eq!(attempts, MAX_ATTEMPTS);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn flush_returns_even_when_the_write_keeps_failing() {
+        let dir = TempDir::new("flush-blocked");
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"x").unwrap();
+        let saver = Saver::start(blocked);
+
+        saver.schedule(Settings::default());
+        let started = Instant::now();
+        saver.flush();
+
+        assert!(started.elapsed() < RETRY_WAIT);
     }
 
     #[test]
