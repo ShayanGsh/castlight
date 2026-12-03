@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+
+Smoother updates.
 
 **Improved**
 
@@ -8,6 +10,15 @@
   text.
 - After an update, Castlight opens its window again and says which version
   it updated to.
+
+**Downloads**
+
+- `Castlight-Setup-0.3.1.exe`: the installer. Run this.
+- `castlight-0.3.1.exe`: the command-line version (optional).
+- `SHA256SUMS.txt` and the `.sig` file let you check your download.
+
+Castlight 0.2.0 and newer offer this update by itself within a day, or right
+away from **Check now** in the settings panel. Your settings are kept.
 
 ## 0.3.0
 
