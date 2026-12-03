@@ -110,6 +110,7 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 | Effects: breathing, pulse, blink, heartbeat, flicker, lightning | ✅ Done |
 | Lights that react to your voice | 📋 Planned |
 | Presets you can switch from the tray | 📋 Planned |
+| Switch pickup pattern (stereo, omni, cardioid, bidirectional) from the app | 📋 Planned |
 | Linux and macOS | 📋 Planned |
 | Color on the QuadCast 2 | Not possible, it only has brightness |
 | Firmware updates | Not planned, use NGENUITY Legacy for those |
