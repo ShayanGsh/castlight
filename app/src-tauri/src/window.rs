@@ -5,7 +5,10 @@
 //! never hidden: it is destroyed when the user is done with it, and anything
 //! that needs it again builds a fresh one.
 
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use crate::commands::AppState;
+use tauri::{
+    AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 /// Label of the settings window, shared with `tauri.conf.json`.
 pub const LABEL: &str = "main";
@@ -77,5 +80,32 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
         None => builder,
     };
 
-    builder.build()
+    let window = builder.build()?;
+
+    // Preview frames are only useful while this window exists. The listener is
+    // installed after the build and dropped with the window, so a tray-only app
+    // does no per-frame work.
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            stop_preview(&handle);
+        }
+    });
+    start_preview(app);
+
+    Ok(window)
+}
+
+/// Let the driver's frames reach the freshly built window.
+fn start_preview<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.set_preview(Some(app.clone()));
+    }
+}
+
+/// Drop the frame listener; called when the window is gone.
+fn stop_preview<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.set_preview::<R>(None);
+    }
 }

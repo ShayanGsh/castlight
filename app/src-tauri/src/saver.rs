@@ -126,6 +126,7 @@ fn write(dir: &std::path::Path, settings: Option<Settings>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use castlight_core::effects::Scene;
     use std::fs;
     use std::path::Path;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -174,16 +175,14 @@ mod tests {
         let saver = Saver::start(dir.path().to_path_buf());
 
         saver.schedule(Settings {
-            top: 42,
-            bottom: 7,
+            scene: Scene::solid(42, 7),
             ..Settings::default()
         });
 
         assert_eq!(
             wait_for_file(dir.path()),
             Settings {
-                top: 42,
-                bottom: 7,
+                scene: Scene::solid(42, 7),
                 ..Settings::default()
             }
         );
@@ -196,8 +195,7 @@ mod tests {
 
         for top in 1..=5 {
             saver.schedule(Settings {
-                top,
-                bottom: top,
+                scene: Scene::solid(top, top),
                 ..Settings::default()
             });
             thread::sleep(Duration::from_millis(40));
@@ -209,8 +207,7 @@ mod tests {
         assert_eq!(
             wait_for_file(dir.path()),
             Settings {
-                top: 5,
-                bottom: 5,
+                scene: Scene::solid(5, 5),
                 ..Settings::default()
             }
         );
@@ -222,8 +219,7 @@ mod tests {
         let saver = Saver::start(dir.path().to_path_buf());
 
         saver.schedule(Settings {
-            top: 9,
-            bottom: 3,
+            scene: Scene::solid(9, 3),
             ..Settings::default()
         });
         saver.flush();
@@ -231,8 +227,7 @@ mod tests {
         assert_eq!(
             Settings::load(dir.path()),
             Settings {
-                top: 9,
-                bottom: 3,
+                scene: Scene::solid(9, 3),
                 ..Settings::default()
             }
         );
@@ -244,8 +239,7 @@ mod tests {
         {
             let saver = Saver::start(dir.path().to_path_buf());
             saver.schedule(Settings {
-                top: 11,
-                bottom: 22,
+                scene: Scene::solid(11, 22),
                 ..Settings::default()
             });
         }
@@ -253,8 +247,7 @@ mod tests {
         assert_eq!(
             Settings::load(dir.path()),
             Settings {
-                top: 11,
-                bottom: 22,
+                scene: Scene::solid(11, 22),
                 ..Settings::default()
             }
         );

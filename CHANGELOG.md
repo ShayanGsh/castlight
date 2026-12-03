@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- Lighting effects: breathing, pulse, blink, heartbeat, flicker and
+  lightning. Set speed and brightness range per zone, or run one effect on
+  both zones in sync, alternating, or travelling between them.
+- "Mic's own wave" hands the lights back to the mic's built-in effect.
+  Castlight sends nothing while it's on.
+- The window now has two tabs. Brightness works like before; Effects holds
+  the rest.
+- `castlight set --effect` for the command line.
+
+**Improved**
+
+- The preview follows the mic frame by frame.
+
+Blink and lightning never switch faster than three times a second.
+
 ## 0.2.0
 
 A new look, a much lighter tray app, our own installer and automatic updates.

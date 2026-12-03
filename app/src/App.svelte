@@ -1,13 +1,23 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
-  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-  import { openUrl } from "@tauri-apps/plugin-opener";
+  import type { UnlistenFn } from "@tauri-apps/api/event";
+  import { invoke, listenEvent, openExternal } from "./lib/backend";
   import MicPreview from "./lib/mics/MicPreview.svelte";
   import Slider from "./lib/ui/Slider.svelte";
   import Toggle from "./lib/ui/Toggle.svelte";
-
-  type ZoneKey = "top" | "bottom";
+  import {
+    EFFECTS,
+    clampInt,
+    normalizeEffect,
+    normalizeScene,
+    peakLevels,
+    type EffectName,
+    type Levels,
+    type Phase,
+    type Scene,
+    type ZoneEffect,
+    type ZoneKey,
+  } from "./lib/scene";
 
   interface StateDto {
     top: number;
@@ -49,15 +59,19 @@
     label: string;
   }
 
+  type LightingMode = "zones" | "linked";
+  type Tab = "brightness" | "effects";
+
   const ZONES: ZoneSpec[] = [
     { key: "top", label: "Top" },
     { key: "bottom", label: "Bottom" },
   ];
 
-  /** Level restored when a zone is switched back on and none was remembered. */
-  const RESTORE_DEFAULT = 15;
-  /** Minimum gap between `set_lighting` calls while dragging. */
-  const THROTTLE_MS = 50;
+  /** The mic's own wave is a scene mode, not an effect, so it has its own path. */
+  const WAVE_GLYPH = "M2 8c1.5-4 3-4 4.5 0s3 4 4.5 0";
+
+  /** Frames arrive about 18 times a second; this gap means they stopped. */
+  const LEVEL_STALE_MS = 300;
   /** Where to read how to add support for a model Castlight cannot drive yet. */
   const SUPPORT_URL =
     "https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md";
@@ -66,11 +80,27 @@
   /** The backend's own wording when no supported mic is present. */
   const NOT_FOUND = "no supported microphone found";
 
-  let levels = $state<Record<ZoneKey, number>>({ top: 15, bottom: 0 });
-  let remembered = $state<Record<ZoneKey, number>>({ top: 15, bottom: 15 });
-  // Once the user has touched a control their value wins over a state snapshot
-  // that was already in flight; a late echo must never repaint the drawing.
-  let edited = false;
+  /** Live per-frame levels; `null` means no frame arrived within the stale gap. */
+  let live = $state<Levels | null>(null);
+  let staleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let mode = $state<LightingMode>("zones");
+  let selectedZone = $state<ZoneKey>("top");
+  let zones = $state<Record<ZoneKey, ZoneEffect>>({
+    top: normalizeEffect({ effect: "solid", max: 15 }),
+    bottom: normalizeEffect({ effect: "solid", max: 0 }),
+  });
+  let linked = $state<ZoneEffect>(normalizeEffect({ effect: "solid", max: 100 }));
+  let phase = $state<Phase>("sync");
+
+  /** The mic's wave is an overlay: the last Castlight scene stays underneath. */
+  let wave = $state(false);
+  /** Session-only tab choice; always starts on brightness. */
+  let tab = $state<Tab>("brightness");
+
+  // A `get_scene` snapshot that arrives after the user touches a control must
+  // never repaint the UI; the user's values already went to the backend.
+  let touched = false;
   let connected = $state(false);
   let supported = $state(false);
   let detail = $state("Starting…");
@@ -97,6 +127,18 @@
     Math.min(100, Math.max(0, Math.round(update.progress ?? 0))),
   );
 
+  let currentScene = $derived.by(buildScene);
+  let activeEffect = $derived(mode === "linked" ? linked : zones[selectedZone]);
+  let scopeLabel = $derived(
+    mode === "zones" ? (selectedZone === "top" ? "Top" : "Bottom") : "Both zones",
+  );
+  let displayLevels = $derived(
+    wave ? { top: 0, bottom: 0 } : (live ?? peakLevels(currentScene)),
+  );
+  // Without a mic there is still a scene to preview; the status line says why
+  // nothing is connected. An unsupported model keeps its own dark outline.
+  let previewModel = $derived(model ?? "quadcast2");
+
   /** A known mic is connected but Castlight cannot drive it yet. */
   let unsupported = $derived(model !== null && !supported);
   let statusLabel = $derived(
@@ -119,58 +161,156 @@
     return text;
   });
 
-  // Leading + trailing throttle: the first change goes out at once, later ones
-  // are coalesced so dragging never floods the backend.
-  let pending: Record<ZoneKey, number> | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastSent = 0;
+  function cloneEffect(effect: ZoneEffect): ZoneEffect {
+    return { ...effect };
+  }
 
-  function send() {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
+  function cloneZones(
+    value: Record<ZoneKey, ZoneEffect>,
+  ): Record<ZoneKey, ZoneEffect> {
+    return { top: cloneEffect(value.top), bottom: cloneEffect(value.bottom) };
+  }
+
+  /** The exact JSON the backend's `Scene` type expects. */
+  function buildScene(): Scene {
+    if (wave) return { mode: "mic_wave" };
+    if (mode === "linked") {
+      return { mode: "linked", effect: normalizeEffect(linked), phase };
     }
-    const payload = pending;
-    pending = null;
-    if (!payload) return;
+    return {
+      mode: "zones",
+      top: normalizeEffect(zones.top),
+      bottom: normalizeEffect(zones.bottom),
+    };
+  }
 
-    lastSent = performance.now();
-    invoke("set_lighting", { top: payload.top, bottom: payload.bottom }).catch(
-      (error: unknown) => console.warn("set_lighting failed", error),
+  /** `set_scene` is cheap and saving is debounced in Rust, so send every step. */
+  function apply() {
+    touched = true;
+    invoke("set_scene", { scene: buildScene() }).catch((error: unknown) =>
+      console.warn("set_scene failed", error),
     );
   }
 
-  function push() {
-    pending = { top: levels.top, bottom: levels.bottom };
-    const wait = THROTTLE_MS - (performance.now() - lastSent);
-    if (wait <= 0) {
-      send();
-    } else if (timer === null) {
-      timer = setTimeout(send, wait);
+  function adoptScene(scene: Scene) {
+    const next = normalizeScene(scene);
+    if (next.mode === "mic_wave") {
+      wave = true;
+      clearStale();
+      live = null;
+      return;
     }
-  }
 
-  function setLevel(key: ZoneKey, value: number) {
-    const level = Math.min(100, Math.max(0, Math.round(value)));
-    edited = true;
-    levels[key] = level;
-    if (level > 0) remembered[key] = level;
-    push();
-  }
-
-  function toggle(key: ZoneKey) {
-    edited = true;
-    if (levels[key] > 0) {
-      remembered[key] = levels[key];
-      levels[key] = 0;
+    wave = false;
+    if (next.mode === "linked") {
+      mode = "linked";
+      linked = cloneEffect(next.effect);
+      phase = next.phase;
     } else {
-      levels[key] = remembered[key] || RESTORE_DEFAULT;
+      mode = "zones";
+      zones = cloneZones({ top: next.top, bottom: next.bottom });
     }
-    push();
+  }
+
+  function clearStale() {
+    if (staleTimer === null) return;
+    clearTimeout(staleTimer);
+    staleTimer = null;
+  }
+
+  function acceptLevels(payload: Levels) {
+    live = payload;
+    clearStale();
+    staleTimer = setTimeout(() => {
+      live = null;
+      staleTimer = null;
+    }, LEVEL_STALE_MS);
+  }
+
+  /** Applies a change to whichever effect the current mode shows. */
+  function updateActive(patch: Partial<ZoneEffect>) {
+    if (wave) return;
+    const next = normalizeEffect({ ...activeEffect, ...patch });
+    if (mode === "linked") {
+      linked = next;
+    } else {
+      zones[selectedZone] = next;
+    }
+    apply();
+  }
+
+  function chooseEffect(effect: EffectName) {
+    // Picking a real effect is also how you leave the mic's own wave.
+    wave = false;
+    updateActive({ effect });
+  }
+
+  /** Brightness on the brightness tab only moves a zone's high value. */
+  function setZoneMax(zone: ZoneKey, value: number) {
+    if (wave) return;
+    const max = Math.max(clampInt(value, 0, 100), zones[zone].min);
+    zones[zone] = { ...zones[zone], max };
+    apply();
+  }
+
+  function setLinkedBrightness(value: number) {
+    if (wave) return;
+    const max = Math.max(clampInt(value, 0, 100), linked.min);
+    linked = { ...linked, max };
+    apply();
+  }
+
+  function setLow(value: number) {
+    updateActive({
+      min: Math.min(clampInt(value, 0, 100), activeEffect.max),
+    });
+  }
+
+  function setSpeed(value: number) {
+    updateActive({ speed: clampInt(value, 1, 100) });
+  }
+
+  function setPhase(next: Phase) {
+    if (mode !== "linked" || phase === next) return;
+    phase = next;
+    apply();
+  }
+
+  function chooseWave() {
+    if (wave) return;
+    wave = true;
+    clearStale();
+    live = null;
+    apply();
+  }
+
+  /** Return from the mic's wave to the scene that was underneath it. */
+  function useCastlight() {
+    if (!wave) return;
+    wave = false;
+    apply();
+  }
+
+  function toggleLinked() {
+    changeMode(mode === "linked" ? "zones" : "linked");
+  }
+
+  function changeMode(next: LightingMode) {
+    if (next === mode) return;
+    touched = true;
+
+    if (next === "linked") {
+      linked = cloneEffect(zones[selectedZone]);
+      mode = "linked";
+    } else {
+      zones = cloneZones({ top: linked, bottom: linked });
+      mode = "zones";
+    }
+    apply();
   }
 
   function openHelp() {
-    openUrl(SUPPORT_URL).catch((error: unknown) =>
+    openExternal(SUPPORT_URL).catch((error: unknown) =>
       console.warn("could not open the help link", error),
     );
   }
@@ -268,21 +408,29 @@
   onMount(() => {
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
+    let unlistenLevels: UnlistenFn | undefined;
     let unlistenUpdate: UnlistenFn | undefined;
     let gotStatus = false;
 
     void (async () => {
       try {
-        unlisten = await listen<DeviceStatus>("device-status", (event) => {
-          gotStatus = true;
-          applyStatus(event.payload);
-        });
-        unlistenUpdate = await listen<UpdateStatus>("update-status", (event) => {
-          applyUpdate(event.payload);
-        });
+        unlisten = await listenEvent<DeviceStatus>(
+          "device-status",
+          (status) => {
+            gotStatus = true;
+            applyStatus(status);
+          },
+        );
+        unlistenLevels = await listenEvent<Levels>("levels", acceptLevels);
+        unlistenUpdate = await listenEvent<UpdateStatus>(
+          "update-status",
+          (status) => applyUpdate(status),
+        );
         if (disposed) {
           unlisten();
           unlisten = undefined;
+          unlistenLevels();
+          unlistenLevels = undefined;
           unlistenUpdate();
           unlistenUpdate = undefined;
           return;
@@ -290,13 +438,6 @@
 
         const state = await invoke<StateDto>("get_state");
         checkUpdates = state.check_updates;
-        // Only seed the controls if the user has not edited them meanwhile.
-        if (!edited) {
-          levels.top = state.top;
-          levels.bottom = state.bottom;
-          remembered.top = state.top > 0 ? state.top : RESTORE_DEFAULT;
-          remembered.bottom = state.bottom > 0 ? state.bottom : RESTORE_DEFAULT;
-        }
         // A status event that arrived meanwhile is newer than this snapshot.
         if (!gotStatus) {
           applyStatus({
@@ -307,6 +448,12 @@
             model_name: state.model_name,
           });
         }
+
+        invoke<Scene>("get_scene")
+          .then((scene) => {
+            if (!disposed && !touched) adoptScene(scene);
+          })
+          .catch((error: unknown) => console.warn("get_scene failed", error));
 
         invoke<string>("get_app_version")
           .then((version) => {
@@ -330,8 +477,9 @@
     return () => {
       disposed = true;
       unlisten?.();
+      unlistenLevels?.();
       unlistenUpdate?.();
-      if (timer !== null) clearTimeout(timer);
+      clearStale();
     };
   });
 </script>
@@ -503,15 +651,40 @@
     {/if}
   </div>
 
-  <MicPreview
-    {model}
-    {modelName}
-    top={levels.top}
-    bottom={levels.bottom}
-    mode={connected ? "custom" : "idle"}
-  />
+  {#if !unsupported}
+    <div class="tabs" role="tablist" aria-label="Lighting controls">
+      <button
+        type="button"
+        role="tab"
+        class:on={tab === "brightness"}
+        aria-selected={tab === "brightness"}
+        onclick={() => (tab = "brightness")}
+      >
+        Brightness
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class:on={tab === "effects"}
+        aria-selected={tab === "effects"}
+        onclick={() => (tab = "effects")}
+      >
+        Effects
+      </button>
+    </div>
+  {/if}
 
-  <div class="zones">
+  <div class="preview" class:is-compact={!unsupported && tab === "effects"}>
+    <MicPreview
+      model={previewModel}
+      {modelName}
+      top={displayLevels.top}
+      bottom={displayLevels.bottom}
+      mode={wave ? "idle" : "custom"}
+    />
+  </div>
+
+  <div class="controls">
     {#if unsupported}
       <section class="support">
         <h2 class="support-title">{modelName ?? "This mic"} detected</h2>
@@ -522,30 +695,226 @@
           How to help
         </button>
       </section>
-    {:else}
-      {#each ZONES as zone (zone.key)}
-        {@const on = levels[zone.key] > 0}
-        <section class="zone" data-on={on}>
-          <div class="zone-head">
-            <span class="zone-name">{zone.label}</span>
-            <span class="zone-value">
-              <span class="zone-number">{levels[zone.key]}</span>
-              <span class="zone-unit">%</span>
-            </span>
-            <Toggle
-              checked={on}
-              label="{zone.label} light"
-              ontoggle={() => toggle(zone.key)}
+    {:else if tab === "brightness"}
+      <section class="card">
+        {#if mode === "linked"}
+          <div class="control">
+            <div class="control-head">
+              <span class="zname">Both zones</span>
+              <span class="big-value">{linked.max}%</span>
+            </div>
+            <Slider
+              value={linked.max}
+              label="Both zones brightness"
+              disabled={wave}
+              onchange={setLinkedBrightness}
             />
           </div>
-          <Slider
-            value={levels[zone.key]}
-            label="{zone.label} brightness"
-            off={!on}
-            onchange={(value) => setLevel(zone.key, value)}
+          {#if wave}
+            <p class="hintline">
+              The mic is running its own wave. Brightness is not sent.
+            </p>
+            <button
+              type="button"
+              class="secondary inline"
+              onclick={useCastlight}
+            >
+              Use Castlight lighting
+            </button>
+          {:else}
+            <p class="hintline">Linked: both zones share one effect.</p>
+          {/if}
+        {:else}
+          <div class="control">
+            <div class="control-head">
+              <span class="zname">Top</span>
+              <span class="big-value">{zones.top.max}%</span>
+            </div>
+            <Slider
+              value={zones.top.max}
+              label="Top brightness"
+              disabled={wave}
+              onchange={(value) => setZoneMax("top", value)}
+            />
+          </div>
+          <div class="divider"></div>
+          <div class="control">
+            <div class="control-head">
+              <span class="zname">Bottom</span>
+              <span class="big-value">{zones.bottom.max}%</span>
+            </div>
+            <Slider
+              value={zones.bottom.max}
+              label="Bottom brightness"
+              disabled={wave}
+              onchange={(value) => setZoneMax("bottom", value)}
+            />
+          </div>
+          {#if wave}
+            <p class="hintline">
+              The mic is running its own wave. Brightness is not sent.
+            </p>
+            <button
+              type="button"
+              class="secondary inline"
+              onclick={useCastlight}
+            >
+              Use Castlight lighting
+            </button>
+          {/if}
+        {/if}
+      </section>
+    {:else}
+      <section class="card">
+        <div class="row">
+          <span class="link-label">Effect for</span>
+          {#if mode === "linked"}
+            <span class="both-label">Both zones</span>
+          {:else}
+            <div class="seg compact" role="group" aria-label="Effect zone">
+              {#each ZONES as zone (zone.key)}
+                <button
+                  type="button"
+                  class:on={selectedZone === zone.key}
+                  aria-pressed={selectedZone === zone.key}
+                  onclick={() => (selectedZone = zone.key)}
+                >
+                  {zone.label}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <div class="effects" role="group" aria-label="{scopeLabel} effect">
+          {#each EFFECTS as option (option.id)}
+            <button
+              type="button"
+              class="chip"
+              class:on={!wave && activeEffect.effect === option.id}
+              aria-pressed={!wave && activeEffect.effect === option.id}
+              onclick={() => chooseEffect(option.id)}
+            >
+              <svg
+                class="glyph"
+                viewBox="0 0 16 16"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d={option.glyph} />
+              </svg>
+              <span>{option.label}</span>
+            </button>
+          {/each}
+        </div>
+
+        <div class="divider"></div>
+
+        <button
+          type="button"
+          class="chip wide wave-chip"
+          class:on={wave}
+          aria-pressed={wave}
+          onclick={chooseWave}
+        >
+          <svg
+            class="glyph"
+            viewBox="0 0 16 16"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d={WAVE_GLYPH} />
+          </svg>
+          <span>Mic's own wave</span>
+        </button>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <span class="link-label">Same effect on both zones</span>
+          <Toggle
+            checked={mode === "linked"}
+            label="Same effect on both zones"
+            ontoggle={toggleLinked}
           />
+        </div>
+        {#if mode === "linked"}
+          <div class="phase-row">
+            <span class="phase-label">Phase</span>
+            <div class="seg compact" role="group" aria-label="Zone phase">
+              <button
+                type="button"
+                class:on={phase === "sync"}
+                aria-pressed={phase === "sync"}
+                onclick={() => setPhase("sync")}
+              >
+                In sync
+              </button>
+              <button
+                type="button"
+                class:on={phase === "alternate"}
+                aria-pressed={phase === "alternate"}
+                onclick={() => setPhase("alternate")}
+              >
+                Alternate
+              </button>
+              <button
+                type="button"
+                class:on={phase === "travel"}
+                aria-pressed={phase === "travel"}
+                onclick={() => setPhase("travel")}
+              >
+                Travel
+              </button>
+            </div>
+          </div>
+        {/if}
+      </section>
+
+      {#if wave}
+        <p class="hintline">Mic's own wave. Castlight sends nothing.</p>
+      {:else if activeEffect.effect === "solid"}
+        <p class="hintline">Solid has brightness only.</p>
+      {:else}
+        <section class="card">
+          <div class="dual">
+            <div class="dual-col">
+              <div class="dual-head">
+                <span>Low</span>
+                <span class="value">{activeEffect.min}%</span>
+              </div>
+              <Slider
+                value={activeEffect.min}
+                label="{scopeLabel} low brightness"
+                onchange={setLow}
+              />
+            </div>
+            <div class="dual-col">
+              <div class="dual-head">
+                <span>Speed</span>
+                <span class="hint">Slow … Fast</span>
+              </div>
+              <Slider
+                value={activeEffect.speed}
+                label="{scopeLabel} speed"
+                onchange={setSpeed}
+              />
+            </div>
+          </div>
         </section>
-      {/each}
+      {/if}
     {/if}
   </div>
 
@@ -977,17 +1346,71 @@
     font-family: var(--cl-font-mono);
   }
 
-  /* ---------- zones ---------- */
+  /* ---------- tabs, preview and effect controls ---------- */
 
-  .zones {
+  /* Brightness gets the larger preview; effects keeps it compact so the
+     picker and its sliders fit without the layout jumping around. */
+  .preview {
     display: flex;
-    flex: none;
-    flex-direction: column;
-    gap: var(--cl-space-3);
+    flex: 1 1 auto;
+    min-height: 96px;
   }
 
-  .zone {
+  .preview.is-compact {
+    flex: 0 0 104px;
+    min-height: 104px;
+  }
+
+  .tabs {
     display: flex;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+    background: var(--cl-bg);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-pill);
+  }
+
+  .tabs button {
+    flex: 1;
+    height: 26px;
+    padding: 0 var(--cl-space-2);
+    border: 0;
+    border-radius: var(--cl-radius-pill);
+    background: transparent;
+    color: var(--cl-text-muted);
+    font-size: var(--cl-text-xs);
+    line-height: 1;
+    cursor: pointer;
+    transition: color var(--cl-dur-fast) var(--cl-ease);
+  }
+
+  .tabs button:hover {
+    color: var(--cl-text);
+  }
+
+  .tabs button.on {
+    background: var(--cl-raised);
+    color: var(--cl-text);
+    box-shadow: var(--cl-glow-sm);
+  }
+
+  .controls {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    gap: var(--cl-space-2);
+    min-height: 0;
+    padding: 2px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--cl-line-strong) transparent;
+  }
+
+  .card {
+    display: flex;
+    flex: none;
     flex-direction: column;
     gap: var(--cl-space-2);
     padding: var(--cl-space-3);
@@ -995,46 +1418,255 @@
     border: 1px solid var(--cl-line);
     border-radius: var(--cl-radius-lg);
     box-shadow: var(--cl-shadow);
-    transition: opacity var(--cl-dur-base) var(--cl-ease);
   }
 
-  .zone[data-on="false"] {
-    opacity: 0.6;
-  }
-
-  .zone-head {
+  .row {
     display: flex;
     align-items: center;
     gap: var(--cl-space-2);
+    min-width: 0;
   }
 
-  .zone-name {
+  .divider {
+    flex: none;
+    height: 1px;
+    background: var(--cl-line);
+  }
+
+  .seg {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+    background: var(--cl-bg);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-pill);
+  }
+
+  .seg button {
     flex: 1;
-    min-width: 0;
-    overflow: hidden;
+    height: 28px;
+    padding: 0 var(--cl-space-2);
+    border: 0;
+    border-radius: var(--cl-radius-pill);
+    background: transparent;
+    color: var(--cl-text-muted);
+    font-size: var(--cl-text-xs);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    /* Selection is not animated: it must land on the clicked segment at once. */
+    transition: color var(--cl-dur-fast) var(--cl-ease);
+  }
+
+  .seg button:hover {
+    color: var(--cl-text);
+  }
+
+  .seg button.on {
+    background: var(--cl-raised);
+    color: var(--cl-text);
+    box-shadow: var(--cl-glow-sm);
+  }
+
+  .seg.compact {
+    flex: none;
+  }
+
+  .seg.compact button {
+    flex: none;
+    height: 24px;
+    padding: 0 10px;
+  }
+
+  .tabs button:focus-visible,
+  .seg button:focus-visible,
+  .chip:focus-visible {
+    outline: 2px solid var(--cl-line-strong);
+    outline-offset: 2px;
+  }
+
+  /* A mouse click leaves focus behind; only keyboard focus may draw a ring. */
+  .tabs button:focus:not(:focus-visible),
+  .seg button:focus:not(:focus-visible),
+  .chip:focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  .zname {
+    flex: none;
     font-size: var(--cl-text-sm);
     font-weight: var(--cl-weight-medium);
+    line-height: 1.2;
+  }
+
+  .link-label {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.3;
     color: var(--cl-text-muted);
+  }
+
+  .both-label {
+    margin-left: auto;
+    font-size: var(--cl-text-xs);
+    color: var(--cl-text-faint);
+  }
+
+  .phase-row {
+    display: flex;
+    align-items: center;
+    gap: var(--cl-space-2);
+    min-width: 0;
+  }
+
+  .phase-label {
+    flex: none;
+    font-size: var(--cl-text-xs);
+    color: var(--cl-text-faint);
+  }
+
+  .phase-row .seg {
+    margin-left: auto;
+  }
+
+  .hintline {
+    margin: 0;
+    font-size: var(--cl-text-xs);
+    line-height: 1.45;
+    color: var(--cl-text-faint);
+  }
+
+  .big-value {
+    font-size: var(--cl-text-lg);
+    font-weight: var(--cl-weight-medium);
+    color: var(--cl-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .effects {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .chip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 3px 2px;
+    background: var(--cl-bg);
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-sm);
+    color: var(--cl-text-muted);
+    font-size: var(--cl-text-xs);
+    line-height: 1.1;
+    cursor: pointer;
+    /* Only the press and text colour ease; the selected border, fill and glow
+       switch immediately, so the old chip never looks selected. */
+    transition:
+      color var(--cl-dur-fast) var(--cl-ease),
+      transform var(--cl-dur-fast) var(--cl-ease);
+  }
+
+  .chip span {
+    max-width: 100%;
+    overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
 
-  .zone-value {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 2px;
+  .chip:hover {
+    background: var(--cl-raised);
     color: var(--cl-text);
-    font-family: var(--cl-font-display);
-    font-size: var(--cl-text-xl);
-    font-weight: var(--cl-weight-bold);
-    font-variant-numeric: tabular-nums;
-    line-height: 1;
   }
 
-  .zone-unit {
-    font-size: var(--cl-text-xs);
-    font-weight: var(--cl-weight-regular);
+  .chip.on {
+    background: var(--cl-raised);
+    border-color: var(--cl-accent);
+    color: var(--cl-text);
+    box-shadow: var(--cl-glow-sm);
+  }
+
+  .chip.on .glyph {
+    color: var(--cl-accent);
+  }
+
+  .chip:active {
+    transform: scale(0.97);
+  }
+
+  .chip.wide {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 7px;
+    width: 100%;
+    min-height: 30px;
+    padding: 0 10px;
+  }
+
+  .wave-chip {
     color: var(--cl-text-faint);
+  }
+
+  .glyph {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+
+  .control {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .control-head,
+  .dual-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--cl-space-2);
+    min-width: 0;
+    color: var(--cl-text-muted);
+    font-size: var(--cl-text-xs);
+    line-height: 1.2;
+  }
+
+  .value {
+    color: var(--cl-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hint {
+    color: var(--cl-text-faint);
+  }
+
+  .dual {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--cl-space-3);
+  }
+
+  .dual-col {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .dual-head {
+    color: var(--cl-text-faint);
+  }
+
+  .secondary.inline {
+    align-self: flex-start;
   }
 
   /* ---------- unsupported mic ---------- */
@@ -1120,7 +1752,10 @@
       animation: none;
     }
 
-    .progress span {
+    .progress span,
+    .tabs button,
+    .seg button,
+    .chip {
       transition: none;
     }
   }

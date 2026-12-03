@@ -2,7 +2,13 @@
 //!
 //! Loading never fails: a missing or corrupt file falls back to the defaults and
 //! only logs a warning, so a bad file can never keep the app from starting.
+//!
+//! Older versions stored brightness as `top`/`bottom`. Those fields are still
+//! read and turned into an equivalent solid [`Scene`]; new files carry the
+//! scene and also write each zone's peak as legacy `top`/`bottom`, so a build
+//! that predates effects still opens with sensible brightness.
 
+use castlight_core::effects::Scene;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -14,17 +20,19 @@ pub const FILE_NAME: &str = "settings.json";
 /// Temporary file used to make saving atomic.
 const TEMP_FILE_NAME: &str = "settings.json.tmp";
 
-/// Persisted lighting levels, 0-100 per zone, and update preferences.
+/// Brightness an old settings file gets when it had no `top`.
+const LEGACY_TOP: u8 = 15;
+/// Brightness an old settings file gets when it had no `bottom`.
+const LEGACY_BOTTOM: u8 = 0;
+
+/// Persisted lighting scene and update preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "SettingsFile", into = "SettingsFile")]
 pub struct Settings {
-    pub top: u8,
-    pub bottom: u8,
+    pub scene: Scene,
     /// Whether Castlight may check GitHub for a newer release.
-    #[serde(default = "check_updates_default")]
     pub check_updates: bool,
     /// Unix timestamp of the last update check, in seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_update_check: Option<u64>,
 }
 
@@ -35,8 +43,7 @@ fn check_updates_default() -> bool {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            top: 15,
-            bottom: 0,
+            scene: Scene::solid(LEGACY_TOP, LEGACY_BOTTOM),
             check_updates: true,
             last_update_check: None,
         }
@@ -44,11 +51,10 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Levels clamped to the range the device accepts.
+    /// Every value brought into the range the device accepts.
     pub fn clamped(self) -> Self {
         Settings {
-            top: self.top.min(100),
-            bottom: self.bottom.min(100),
+            scene: self.scene.clamped(),
             ..self
         }
     }
@@ -109,9 +115,75 @@ impl Settings {
     }
 }
 
+/// On-disk form. `top`/`bottom` are read from old files and also written as
+/// each zone's peak, so a build without effects still gets sensible brightness.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct SettingsFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scene: Option<Scene>,
+    /// Legacy brightness, written from the scene's peaks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top: Option<u8>,
+    /// Legacy brightness, written from the scene's peaks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bottom: Option<u8>,
+    check_updates: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_update_check: Option<u64>,
+}
+
+impl Default for SettingsFile {
+    fn default() -> Self {
+        SettingsFile {
+            scene: None,
+            top: None,
+            bottom: None,
+            check_updates: check_updates_default(),
+            last_update_check: None,
+        }
+    }
+}
+
+impl From<SettingsFile> for Settings {
+    fn from(file: SettingsFile) -> Self {
+        // A file without a scene is an old one: keep its exact look as a solid
+        // scene. A file with neither form at all gets the defaults.
+        let scene = match file.scene {
+            Some(scene) => scene,
+            None => match (file.top, file.bottom) {
+                (None, None) => Settings::default().scene,
+                (top, bottom) => {
+                    Scene::solid(top.unwrap_or(LEGACY_TOP), bottom.unwrap_or(LEGACY_BOTTOM))
+                }
+            },
+        };
+
+        Settings {
+            scene,
+            check_updates: file.check_updates,
+            last_update_check: file.last_update_check,
+        }
+    }
+}
+
+impl From<Settings> for SettingsFile {
+    fn from(settings: Settings) -> Self {
+        let [bottom, top] = settings.scene.peak_levels();
+        SettingsFile {
+            scene: Some(settings.scene),
+            top: Some(top),
+            bottom: Some(bottom),
+            check_updates: settings.check_updates,
+            last_update_check: settings.last_update_check,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use castlight_core::effects::{Effect, Phase, ZoneEffect};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Minimal self-cleaning temp directory so the tests need no extra crates.
@@ -140,17 +212,20 @@ mod tests {
         }
     }
 
+    fn solid(top: u8, bottom: u8) -> Settings {
+        Settings {
+            scene: Scene::solid(top, bottom),
+            ..Settings::default()
+        }
+    }
+
     #[test]
     fn defaults_when_file_is_missing() {
         let dir = TempDir::new();
-        assert_eq!(
-            Settings::load(dir.path()),
-            Settings {
-                top: 15,
-                bottom: 0,
-                ..Settings::default()
-            }
-        );
+        let settings = Settings::load(dir.path());
+        assert_eq!(settings.scene, Scene::solid(15, 0));
+        assert!(settings.check_updates);
+        assert_eq!(settings.last_update_check, None);
     }
 
     #[test]
@@ -161,21 +236,97 @@ mod tests {
         let settings = Settings::load(dir.path());
         assert!(settings.check_updates);
         assert_eq!(settings.last_update_check, None);
+        assert_eq!(settings.scene, Scene::solid(10, 5));
     }
 
     #[test]
-    fn round_trip() {
+    fn old_top_bottom_file_migrates_to_a_solid_scene() {
+        let dir = TempDir::new();
+        fs::write(
+            Settings::path(dir.path()),
+            br#"{ "top": 15, "bottom": 0, "check_updates": false }"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load(dir.path());
+        assert_eq!(settings.scene, Scene::solid(15, 0));
+        assert!(!settings.check_updates);
+    }
+
+    #[test]
+    fn new_file_wins_over_leftover_legacy_fields() {
+        let dir = TempDir::new();
+        fs::write(
+            Settings::path(dir.path()),
+            br#"{
+                "scene": { "mode": "linked", "effect": { "effect": "wave", "speed": 20, "min": 5, "max": 80 }, "phase": "travel" },
+                "top": 90,
+                "bottom": 90
+            }"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load(dir.path());
+        assert_eq!(
+            settings.scene,
+            Scene::Linked {
+                // `wave` is an old name for breathing.
+                effect: ZoneEffect::new(Effect::Breathing, 20, 5, 80),
+                phase: Phase::Travel,
+            }
+        );
+    }
+
+    #[test]
+    fn saved_file_contains_scene_and_legacy_peaks() {
         let dir = TempDir::new();
         let saved = Settings {
-            top: 42,
-            bottom: 7,
+            scene: Scene::Linked {
+                effect: ZoneEffect::new(Effect::Breathing, 50, 20, 73),
+                phase: Phase::Alternate,
+            },
             ..Settings::default()
         };
         saved.save(dir.path()).unwrap();
 
         let json = fs::read_to_string(Settings::path(dir.path())).unwrap();
-        assert!(json.contains("\"top\": 42"));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("scene").is_some());
+        assert_eq!(value["top"], 73);
+        assert_eq!(value["bottom"], 73);
+
+        // Loading still prefers the scene over the legacy peaks.
+        assert_eq!(Settings::load(dir.path()), saved);
+    }
+
+    #[test]
+    fn round_trip() {
+        let dir = TempDir::new();
+        let saved = solid(42, 7);
+        saved.save(dir.path()).unwrap();
+
+        let json = fs::read_to_string(Settings::path(dir.path())).unwrap();
+        assert!(json.contains("\"scene\""));
+        assert!(json.contains("\"mode\": \"zones\""));
         assert!(json.contains("\"check_updates\": true"));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["top"], 42);
+        assert_eq!(value["bottom"], 7);
+
+        assert_eq!(Settings::load(dir.path()), saved);
+    }
+
+    #[test]
+    fn effect_scene_round_trips() {
+        let dir = TempDir::new();
+        let saved = Settings {
+            scene: Scene::Linked {
+                effect: ZoneEffect::new(Effect::Heartbeat, 33, 10, 70),
+                phase: Phase::Alternate,
+            },
+            ..Settings::default()
+        };
+        saved.save(dir.path()).unwrap();
 
         assert_eq!(Settings::load(dir.path()), saved);
     }
@@ -183,29 +334,10 @@ mod tests {
     #[test]
     fn overwrite_replaces_previous_file_and_leaves_no_temp_file() {
         let dir = TempDir::new();
-        Settings {
-            top: 10,
-            bottom: 20,
-            ..Settings::default()
-        }
-        .save(dir.path())
-        .unwrap();
-        Settings {
-            top: 30,
-            bottom: 40,
-            ..Settings::default()
-        }
-        .save(dir.path())
-        .unwrap();
+        solid(10, 20).save(dir.path()).unwrap();
+        solid(30, 40).save(dir.path()).unwrap();
 
-        assert_eq!(
-            Settings::load(dir.path()),
-            Settings {
-                top: 30,
-                bottom: 40,
-                ..Settings::default()
-            }
-        );
+        assert_eq!(Settings::load(dir.path()), solid(30, 40));
         assert!(!dir.path().join(TEMP_FILE_NAME).exists());
     }
 
@@ -222,12 +354,26 @@ mod tests {
         let dir = TempDir::new();
         fs::write(Settings::path(dir.path()), br#"{ "top": 250 }"#).unwrap();
 
+        assert_eq!(Settings::load(dir.path()), solid(100, 0));
+    }
+
+    #[test]
+    fn out_of_range_scene_is_clamped_on_load() {
+        let dir = TempDir::new();
+        fs::write(
+            Settings::path(dir.path()),
+            br#"{
+                "scene": { "mode": "linked", "effect": { "effect": "pulse", "speed": 0, "min": 200, "max": 250 }, "phase": "sync" }
+            }"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load(dir.path());
         assert_eq!(
-            Settings::load(dir.path()),
-            Settings {
-                top: 100,
-                bottom: 0,
-                ..Settings::default()
+            settings.scene,
+            Scene::Linked {
+                effect: ZoneEffect::new(Effect::Pulse, 1, 100, 100),
+                phase: Phase::Sync,
             }
         );
     }

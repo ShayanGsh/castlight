@@ -7,6 +7,12 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
 [target.'cfg(windows)'.dependencies]
 # Pure-Rust Windows backend: no C compiler needed.
 hidapi = { version = "2", default-features = false, features = ["windows-native"] }

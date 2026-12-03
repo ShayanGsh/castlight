@@ -492,6 +492,8 @@ name = "castlight-core"
 version = "0.2.0"
 dependencies = [
  "hidapi",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -118,6 +118,17 @@ pub fn find(api: &mut HidApi) -> Result<Found, Error> {
     })
 }
 
+/// Whether the device at `path` is still listed, without opening it.
+///
+/// Used while no frames are sent (the built-in wave), where a failed write
+/// cannot reveal an unplug.
+pub fn is_present(api: &mut HidApi, path: &str) -> Result<bool, Error> {
+    api.refresh_devices()?;
+    Ok(api
+        .device_list()
+        .any(|d| d.path().to_string_lossy() == path))
+}
+
 /// List every HID interface of every recognised lighting device.
 pub fn list(api: &mut HidApi) -> Result<Vec<DeviceInfo>, Error> {
     api.refresh_devices()?;

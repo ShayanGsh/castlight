@@ -74,9 +74,8 @@
     background: var(--cl-glow-2);
     filter: blur(34px);
     pointer-events: none;
-    /* The blur is static; only opacity moves, on its own composited layer. */
+    /* Levels arrive every frame; easing this would drift behind the mic. */
     will-change: opacity;
-    transition: opacity var(--cl-dur-glow) var(--cl-ease);
   }
 
   .wash.top {

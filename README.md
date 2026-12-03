@@ -27,6 +27,7 @@ mics on the way.
 | | |
 | --- | --- |
 | 🎚️ **Per-zone brightness** | A slider for the top and bottom lights. The mic follows as you drag. |
+| ✨ **Effects** | Breathing, pulse, blink, heartbeat, flicker and lightning, per zone or on both zones together. Or hand the lights back to the mic's own wave. |
 | 🌙 **Lights off** | Turn everything off from the tray menu. Your levels are remembered. |
 | 🪶 **Stays out of the way** | Lives in the tray. Closing the window doesn't quit it. |
 | 🚀 **Start with Windows** | Starts hidden when you log in and sets your lights right away. |
@@ -106,7 +107,7 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 | Our own installer with a modern, animated setup | ✅ Done |
 | Automatic updates, signature-checked | ✅ Done |
 | QuadCast S, QuadCast 2 S and DuoCast | Needs testers |
-| Effects: breathing, pulse, blink, adjustable wave | 📋 Planned |
+| Effects: breathing, pulse, blink, heartbeat, flicker, lightning | ✅ Done, in the next release |
 | Lights that react to your voice | 📋 Planned |
 | Presets you can switch from the tray | 📋 Planned |
 | Linux and macOS | 📋 Planned |
@@ -118,6 +119,9 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 ```sh
 castlight set --top 15 --bottom 0               # runs until Ctrl+C
 castlight set --top 15 --bottom 0 --seconds 30
+castlight set --effect breathing --speed 40 --min 5 --max 60
+castlight set --effect pulse --phase travel     # one effect moving between zones
+castlight set --mic-wave                        # hand back to the built-in wave
 castlight list                                  # show connected mics
 castlight probe                                 # guided test for an unsupported mic
 ```

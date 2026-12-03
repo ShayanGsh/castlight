@@ -3,7 +3,9 @@
 mod desktop;
 mod hardware;
 
-use castlight_core::{device, probe, Driver, HidApi, Lighting, Status, Support};
+use castlight_core::{
+    device, probe, Driver, Effect, HidApi, Lighting, Phase, Scene, Status, Support, ZoneEffect,
+};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -14,11 +16,24 @@ castlight - control HyperX QuadCast 2 lighting
 
 USAGE:
     castlight set --top <0-100> --bottom <0-100> [--seconds <N>]
+    castlight set --effect <name> [--speed <1-100>] [--min <0-100>] [--max <0-100>]
+                  [--phase sync|alternate|travel] [--seconds <N>]
+    castlight set --mic-wave
     castlight list
     castlight probe
 
+Effects: solid, breathing, pulse, blink, heartbeat, flicker, lightning.
+`--effect` runs one effect on both zones; `--phase` offsets the top zone
+(sync = together, alternate = half a cycle, travel = a quarter cycle).
+Speeds run from 1 (slow, 8 s cycle) to 100 (fast). Blink and lightning are
+capped at three on/off changes per second for photosensitivity.
+
 Lighting only stays applied while `castlight set` keeps running.
 Without --seconds it runs until you press Ctrl+C.
+
+`castlight set --mic-wave` sends nothing and exits immediately: the mic then
+falls back to its own built-in wave effect. It does not touch a Castlight app
+that is already streaming.
 
 `castlight probe` is a guided test. It writes castlight-probe-report.md,
 copies the report to your clipboard, and can open the device-support form
@@ -121,13 +136,25 @@ fn cmd_probe() -> Result<(), String> {
 fn cmd_set(args: &[String]) -> Result<(), String> {
     let mut top = None;
     let mut bottom = None;
+    let mut effect = None;
+    let mut speed = None;
+    let mut min = None;
+    let mut max = None;
+    let mut phase = None;
     let mut seconds = None;
+    let mut mic_wave = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--top" => top = Some(parse_pct(value()?)?),
             "--bottom" => bottom = Some(parse_pct(value()?)?),
+            "--effect" => effect = Some(parse_effect(value()?)?),
+            "--speed" => speed = Some(parse_speed(value()?)?),
+            "--min" => min = Some(parse_pct(value()?)?),
+            "--max" => max = Some(parse_pct(value()?)?),
+            "--phase" => phase = Some(parse_phase(value()?)?),
+            "--mic-wave" => mic_wave = true,
             "--seconds" => {
                 let v = value()?;
                 seconds = Some(
@@ -138,12 +165,63 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
     }
-    let lighting = Lighting::new(
-        top.ok_or("missing --top")?,
-        bottom.ok_or("missing --bottom")?,
-    );
 
-    let driver = Driver::start(lighting, |s| match s {
+    let (scene, summary) = if mic_wave {
+        if top.is_some()
+            || bottom.is_some()
+            || effect.is_some()
+            || speed.is_some()
+            || min.is_some()
+            || max.is_some()
+            || phase.is_some()
+        {
+            return Err("--mic-wave cannot be combined with lighting options".into());
+        }
+        // Sending nothing is the whole point: the mic reverts to its own wave
+        // once frames stop, so there is nothing to drive here.
+        println!("Handed the lights back to the mic's built-in wave effect.");
+        return Ok(());
+    } else if let Some(effect) = effect {
+        if top.is_some() || bottom.is_some() {
+            return Err("use either --top/--bottom or --effect, not both".into());
+        }
+        let zone = ZoneEffect::new(
+            effect,
+            speed.unwrap_or(50),
+            min.unwrap_or(0),
+            max.unwrap_or(100),
+        );
+        let phase = phase.unwrap_or(Phase::Sync);
+        let summary = format!(
+            "effect={} speed={} min={}% max={}% phase={}",
+            effect_name(effect),
+            zone.speed,
+            zone.min,
+            zone.max,
+            phase_name(phase)
+        );
+        (
+            Scene::Linked {
+                effect: zone,
+                phase,
+            },
+            summary,
+        )
+    } else {
+        if speed.is_some() || min.is_some() || max.is_some() || phase.is_some() {
+            return Err("--speed, --min, --max and --phase need --effect".into());
+        }
+        let lighting = Lighting::new(
+            top.ok_or("missing --top or --effect")?,
+            bottom.ok_or("missing --bottom or --effect")?,
+        );
+        (
+            Scene::from(lighting),
+            format!("top={}% bottom={}%", lighting.top, lighting.bottom),
+        )
+    };
+
+    let driver = Driver::start(scene, |s| match s {
         Status::Connected { path, model } => {
             eprintln!("connected: {} ({}) {path}", model.id(), model.name())
         }
@@ -155,7 +233,7 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
         Status::Disconnected { reason } => eprintln!("waiting for device: {reason}"),
     })
     .map_err(|e| e.to_string())?;
-    eprintln!("top={}% bottom={}%", lighting.top, lighting.bottom);
+    eprintln!("{summary}");
 
     // Run for the requested time, or until Ctrl+C closes stdin's process.
     let (_keep, rx) = mpsc::channel::<()>();
@@ -171,9 +249,60 @@ fn cmd_set(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn effect_name(effect: Effect) -> &'static str {
+    match effect {
+        Effect::Solid => "solid",
+        Effect::Breathing => "breathing",
+        Effect::Pulse => "pulse",
+        Effect::Blink => "blink",
+        Effect::Heartbeat => "heartbeat",
+        Effect::Flicker => "flicker",
+        Effect::Lightning => "lightning",
+    }
+}
+
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Sync => "sync",
+        Phase::Alternate => "alternate",
+        Phase::Travel => "travel",
+    }
+}
+
+fn parse_effect(v: &str) -> Result<Effect, String> {
+    match v {
+        "solid" => Ok(Effect::Solid),
+        "breathing" => Ok(Effect::Breathing),
+        "pulse" => Ok(Effect::Pulse),
+        "blink" => Ok(Effect::Blink),
+        "heartbeat" => Ok(Effect::Heartbeat),
+        "flicker" => Ok(Effect::Flicker),
+        "lightning" => Ok(Effect::Lightning),
+        _ => Err(format!(
+            "`{v}` is not an effect (solid, breathing, pulse, blink, heartbeat, flicker, lightning)"
+        )),
+    }
+}
+
+fn parse_phase(v: &str) -> Result<Phase, String> {
+    match v {
+        "sync" => Ok(Phase::Sync),
+        "alternate" => Ok(Phase::Alternate),
+        "travel" => Ok(Phase::Travel),
+        _ => Err(format!("`{v}` is not a phase (sync, alternate, travel)")),
+    }
+}
+
 fn parse_pct(v: &str) -> Result<u8, String> {
     match v.parse::<u8>() {
         Ok(n) if n <= 100 => Ok(n),
         _ => Err(format!("`{v}` is not a number from 0 to 100")),
+    }
+}
+
+fn parse_speed(v: &str) -> Result<u8, String> {
+    match v.parse::<u8>() {
+        Ok(n) if (1..=100).contains(&n) => Ok(n),
+        _ => Err(format!("`{v}` is not a number from 1 to 100")),
     }
 }

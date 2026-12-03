@@ -2,10 +2,11 @@
 
 use crate::saver::Saver;
 use crate::settings::Settings;
-use castlight_core::{Driver, Lighting, Status};
+use castlight_core::{Driver, FrameListener, Scene, Status};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use tauri::{AppHandle, Emitter, Runtime};
 
 /// Latest connection state of the lighting device.
 #[derive(Debug, Clone, Serialize)]
@@ -60,6 +61,14 @@ impl From<Status> for DeviceStatus {
     }
 }
 
+/// Payload of the `levels` preview event, in the same `[bottom, top]` order as
+/// the driver's per-frame levels.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Levels {
+    pub bottom: u8,
+    pub top: u8,
+}
+
 /// What the frontend gets from `get_state`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StateDto {
@@ -83,7 +92,7 @@ pub struct AppState {
 struct Inner {
     settings: Settings,
     /// The tray's "Lights off" holds the device dark without touching
-    /// `settings`, so unchecking it can restore the user's levels.
+    /// `settings`, so unchecking it can restore the user's scene.
     lights_off: bool,
     status: DeviceStatus,
     driver: Option<Driver>,
@@ -109,9 +118,12 @@ impl AppState {
 
     pub fn snapshot(&self) -> StateDto {
         let inner = self.lock();
+        // The old two-slider UI only understands plain levels, so it sees each
+        // zone's peak. `get_scene` has the full picture.
+        let [bottom, top] = inner.settings.scene.peak_levels();
         StateDto {
-            top: inner.settings.top,
-            bottom: inner.settings.bottom,
+            top,
+            bottom,
             connected: inner.status.connected,
             supported: inner.status.supported,
             detail: inner.status.detail.clone(),
@@ -119,6 +131,10 @@ impl AppState {
             model_name: inner.status.model_name.clone(),
             check_updates: inner.settings.check_updates,
         }
+    }
+
+    pub fn scene(&self) -> Scene {
+        self.lock().settings.scene
     }
 
     pub fn attach_driver(&self, driver: Driver) {
@@ -129,22 +145,38 @@ impl AppState {
         self.lock().status = status;
     }
 
-    /// Apply levels to the device, keep them in memory and persist them.
+    /// Install a listener that forwards every sent frame to the preview, or
+    /// remove it with `None` when the window is gone.
+    pub fn set_preview<R: Runtime>(&self, app: Option<AppHandle<R>>) {
+        let listener: Option<FrameListener> = app.map(|app| {
+            Box::new(move |[bottom, top]: [u8; 2]| {
+                if let Err(e) = app.emit("levels", Levels { bottom, top }) {
+                    eprintln!("preview: could not emit levels: {e}");
+                }
+            }) as FrameListener
+        });
+
+        let inner = self.lock();
+        if let Some(driver) = &inner.driver {
+            driver.set_frame_listener(listener);
+        }
+    }
+
+    /// Apply a scene to the device, keep it in memory and persist it.
     ///
     /// The device sees every change at once; the file is only written once the
-    /// values have been quiet for a moment (see [`Saver`]).
-    pub fn update_lighting(&self, top: u8, bottom: u8) -> Result<(), String> {
-        let lighting = Lighting::new(top, bottom);
+    /// scene has been quiet for a moment (see [`Saver`]).
+    pub fn set_scene(&self, scene: Scene) -> Result<(), String> {
+        let scene = scene.clamped();
 
         let settings = {
             let mut inner = self.lock();
-            inner.settings.top = lighting.top;
-            inner.settings.bottom = lighting.bottom;
+            inner.settings.scene = scene;
             // While "Lights off" is checked the device stays dark; the new
-            // levels are kept and restored when it is unchecked again.
+            // scene is kept and restored when it is unchecked again.
             if !inner.lights_off {
                 if let Some(driver) = &inner.driver {
-                    driver.set(lighting);
+                    driver.set_scene(scene);
                 }
             }
             inner.settings
@@ -154,21 +186,28 @@ impl AppState {
         Ok(())
     }
 
+    /// Apply plain levels, as the original two-slider UI does.
+    pub fn update_lighting(&self, top: u8, bottom: u8) -> Result<(), String> {
+        self.set_scene(Scene::solid(top, bottom))
+    }
+
     pub fn lights_off(&self) -> bool {
         self.lock().lights_off
     }
 
-    /// Hold the device dark (`off`) or restore the saved levels.
+    /// Hold the device dark (`off`) or restore the saved scene.
     pub fn set_lights_off(&self, off: bool) {
         let mut inner = self.lock();
         inner.lights_off = off;
-        let lighting = if off {
-            Lighting::new(0, 0)
+        // A plain black scene wins over every effect; restoring brings back
+        // whatever the user had, including the built-in wave.
+        let scene = if off {
+            Scene::solid(0, 0)
         } else {
-            Lighting::new(inner.settings.top, inner.settings.bottom)
+            inner.settings.scene
         };
         if let Some(driver) = &inner.driver {
-            driver.set(lighting);
+            driver.set_scene(scene);
         }
     }
 
@@ -220,4 +259,14 @@ pub fn get_state(state: tauri::State<'_, AppState>) -> StateDto {
 #[tauri::command]
 pub fn set_lighting(state: tauri::State<'_, AppState>, top: u8, bottom: u8) -> Result<(), String> {
     state.update_lighting(top, bottom)
+}
+
+#[tauri::command]
+pub fn get_scene(state: tauri::State<'_, AppState>) -> Scene {
+    state.scene()
+}
+
+#[tauri::command]
+pub fn set_scene(state: tauri::State<'_, AppState>, scene: Scene) -> Result<(), String> {
+    state.set_scene(scene)
 }

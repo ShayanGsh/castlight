@@ -275,9 +275,8 @@
   </defs>
 
   <!-- Outer bloom: a soft halo around the grille, under the body and mount.
-       Each zone's blur is a static layer of its own; only the wrapper opacity
-       transitions, so the filter raster is kept instead of being rebuilt and
-       then popping back in at full quality when the glow settles. -->
+       Each zone's blur is a static layer of its own, and the wrapper opacity
+       follows the level event exactly so the preview never drifts behind. -->
   <g class="bloom" clip-path={`url(#${uid}-bloom-clip)`} aria-hidden="true">
     {#if mode === "custom"}
       <g class="bloom-layer" style:opacity={topBloom}>
@@ -303,11 +302,23 @@
         </g>
       </g>
     {:else}
-      <g class="wave-move">
+      <g class="wave-top">
         <g class="bloom-blur" filter={`url(#${uid}-bloom)`}>
           <ellipse
             cx="100"
-            cy="60"
+            cy="52"
+            rx="55"
+            ry="42"
+            fill="var(--led-bloom)"
+            opacity="0.45"
+          />
+        </g>
+      </g>
+      <g class="wave-bottom">
+        <g class="bloom-blur" filter={`url(#${uid}-bloom)`}>
+          <ellipse
+            cx="100"
+            cy="122"
             rx="55"
             ry="42"
             fill="var(--led-bloom)"
@@ -383,12 +394,24 @@
         />
       </g>
     {:else}
-      <g class="wave-move">
+      <!-- The built-in wave runs through both zones: one band in the top
+           half and one in the bottom half, easing in opposite directions. -->
+      <g class="wave-top">
         <rect
           x={GRILLE.x}
-          y={GRILLE.y}
+          y={GRILLE.y - 20}
           width={GRILLE.w}
-          height="90"
+          height="100"
+          fill={`url(#${uid}-wave)`}
+          mask={`url(#${uid}-holes-mask)`}
+        />
+      </g>
+      <g class="wave-bottom">
+        <rect
+          x={GRILLE.x}
+          y={GRILLE.y + 63}
+          width={GRILLE.w}
+          height="100"
           fill={`url(#${uid}-wave)`}
           mask={`url(#${uid}-holes-mask)`}
         />
@@ -518,37 +541,46 @@
     --led-bloom: #7ccfff;
   }
 
-  /* Only the wrapper opacity eases; the blurred layer and its filter never
-     change, so the same raster is reused and the glow does not visibly
-     re-render at full quality when the transition settles. The zone fills
-     follow the props immediately, with no transition of their own. */
+  /* Zone levels arrive every frame, so every glow layer follows its prop
+     immediately. A transition here would lag behind the mic. */
   .bloom-layer {
     will-change: opacity;
-    transition: opacity var(--cl-dur-glow, 600ms) var(--cl-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
   }
 
-  /* Idle mode: the mic's built-in wave sweeps up and down the grille. */
-  .wave-move {
-    animation: wave-sweep 3s ease-in-out infinite;
+  /* Idle mode: the mic's built-in wave runs through the top and bottom
+     zones at once, the two bands easing in opposite directions. */
+  .wave-top {
+    animation: wave-top 3s ease-in-out infinite;
   }
 
-  @keyframes wave-sweep {
-    0% {
-      transform: translateY(0);
+  .wave-bottom {
+    animation: wave-bottom 3s ease-in-out infinite;
+  }
+
+  @keyframes wave-top {
+    0%,
+    100% {
+      transform: translateY(-20px);
     }
     50% {
-      transform: translateY(53px);
+      transform: translateY(20px);
     }
+  }
+
+  @keyframes wave-bottom {
+    0%,
     100% {
-      transform: translateY(0);
+      transform: translateY(20px);
+    }
+    50% {
+      transform: translateY(-20px);
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .wave-move {
+    .wave-top,
+    .wave-bottom {
       animation: none;
-      transform: translateY(24px);
-      opacity: 0.45;
     }
   }
 </style>

@@ -8,7 +8,7 @@ mod tray;
 mod updater;
 mod window;
 
-use castlight_core::{Driver, Lighting};
+use castlight_core::Driver;
 use commands::{AppState, DeviceStatus};
 use settings::Settings;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,18 +56,15 @@ fn main() {
             // Emitting on the handle reaches every window, including one built
             // again after the old one was destroyed.
             let handle = app.handle().clone();
-            match Driver::start(
-                Lighting::new(settings.top, settings.bottom),
-                move |status| {
-                    let status = DeviceStatus::from(status);
-                    if let Some(state) = handle.try_state::<AppState>() {
-                        state.set_status(status.clone());
-                    }
-                    if let Err(e) = handle.emit("device-status", &status) {
-                        eprintln!("driver: could not emit device-status: {e}");
-                    }
-                },
-            ) {
+            match Driver::start(settings.scene, move |status| {
+                let status = DeviceStatus::from(status);
+                if let Some(state) = handle.try_state::<AppState>() {
+                    state.set_status(status.clone());
+                }
+                if let Err(e) = handle.emit("device-status", &status) {
+                    eprintln!("driver: could not emit device-status: {e}");
+                }
+            }) {
                 Ok(driver) => app.state::<AppState>().attach_driver(driver),
                 Err(e) => {
                     // Keep the window usable; the status line explains why.
@@ -96,6 +93,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_lighting,
+            commands::get_scene,
+            commands::set_scene,
             updater::get_update_status,
             updater::check_for_updates,
             updater::install_update,

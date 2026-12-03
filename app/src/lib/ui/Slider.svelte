@@ -8,14 +8,16 @@
     onchange: (value: number) => void;
     /** Dim the control for a zone that is switched off. */
     off?: boolean;
+    /** Prevent interaction, e.g. while the mic runs its own wave. */
+    disabled?: boolean;
   }
 
-  let { value, label, onchange, off = false }: Props = $props();
+  let { value, label, onchange, off = false, disabled = false }: Props = $props();
 
   let level = $derived(Math.min(100, Math.max(0, value)) / 100);
 </script>
 
-<div class="slider" class:off style="--v: {level}">
+<div class="slider" class:off={off || disabled} style="--v: {level}">
   <div class="track" aria-hidden="true"></div>
   <div class="track-fill" aria-hidden="true"></div>
   <input
@@ -26,6 +28,7 @@
     step="1"
     {value}
     aria-label={label}
+    {disabled}
     oninput={(event) => onchange(Number(event.currentTarget.value))}
   />
   <div class="thumb" aria-hidden="true">
@@ -84,6 +87,10 @@
 
   .range:active {
     cursor: grabbing;
+  }
+
+  .range:disabled {
+    cursor: default;
   }
 
   .range::-webkit-slider-runnable-track {
