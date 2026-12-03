@@ -1861,9 +1861,35 @@
   /* One panel per tab; the hidden one takes no room and keeps its own ids. */
   .panel {
     display: flex;
+    /* Keeping its full height matters inside the scroller: a shrinking panel
+       ends above its last card, so the card stays clipped even at the end. */
+    flex: none;
     flex-direction: column;
     gap: var(--cl-space-2);
     min-height: 0;
+  }
+
+  /* Effects packs a picker, the link row and the sliders into the height
+     Brightness needs for one card. Tighter gaps and shorter chips buy the
+     room; the cards keep their padding, so both tabs read the same.
+     The bottom inset lives on the panel because it must be part of the scroll
+     range: the last card should end with clear space below it, never flush
+     against the edge. */
+  #panel-effects {
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+
+  #panel-effects .effects {
+    gap: 5px;
+  }
+
+  #panel-effects .chip {
+    min-height: 38px;
+  }
+
+  #panel-effects .chip.wide {
+    min-height: 28px;
   }
 
   .panel[hidden] {

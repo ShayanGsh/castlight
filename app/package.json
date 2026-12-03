@@ -1,7 +1,7 @@
 {
   "name": "castlight-app",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Castlight desktop app for HyperX QuadCast 2 lighting",
   "type": "module",
   "scripts": {

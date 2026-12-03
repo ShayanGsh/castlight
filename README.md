@@ -13,7 +13,7 @@
 
 <br>
 
-<img src="design/screenshot.png" alt="The Castlight window: Brightness and Effects tabs, a lit QuadCast 2 preview and sliders for the top and bottom lights" width="380">
+<img src="design/screenshot.png" alt="The Castlight window, side by side: the Brightness tab with a lit QuadCast 2 preview and top and bottom sliders, and the Effects tab with Breathing selected" width="760">
 
 </div>
 

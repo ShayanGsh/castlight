@@ -1,11 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
+
+Smoother effects and a round of fixes.
+
+**Improved**
+
+- Effects run at a steady frame rate. Pulse and lightning no longer stutter.
+- Slow fades use every brightness step the mic has, and the last stretch
+  down to dark no longer crawls.
+- The window opens without a white flash and shows your levels right away.
+- Dragging sliders quickly no longer floods the mic with updates.
+- On the Brightness tab, the slider can go below an effect's low value.
+- Turning "Same effect on both zones" off gives each zone its own effect back.
+- The settings panel closes with Escape or a click outside it.
+- The Effects tab fits the window without cutting off the last card.
 
 **Fixed**
 
 - "What's new" in the "Updated to" note, and links in release notes, now
   open in your browser.
+- Running `castlight set` while the app is open now says so, instead of both
+  fighting over the lights.
+- `castlight probe` keeps the whole pre-filled issue when it opens your
+  browser.
+- A failed update no longer retries the same install. **Try again** checks
+  for updates from scratch.
+- Settings that can't be read are kept as `settings.json.bad` instead of being
+  lost.
+
+**Downloads**
+
+- `Castlight-Setup-0.3.2.exe`: the installer. Run this.
+- `castlight-0.3.2.exe`: the command-line version (optional).
+- `SHA256SUMS.txt` and the `.sig` file let you check your download.
+
+Castlight 0.2.0 and newer offer this update by itself within a day, or right
+away from **Check now** in the settings panel. Your settings are kept.
 
 ## 0.3.1
 

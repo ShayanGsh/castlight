@@ -79,8 +79,13 @@ pub struct Light {
 impl Light {
     /// Send one frame (header + data).
     pub fn send_frame(&self, top: u8, bottom: u8) -> Result<(), Error> {
+        self.send_frame_fine(f64::from(top), f64::from(bottom))
+    }
+
+    /// Send one frame (header + data) with fractional brightness levels.
+    pub fn send_frame_fine(&self, top: f64, bottom: f64) -> Result<(), Error> {
         self.send(&protocol::header_packet())?;
-        self.send(&protocol::data_packet(top, bottom))?;
+        self.send(&protocol::data_packet_fine(top, bottom))?;
         Ok(())
     }
 

@@ -48,8 +48,21 @@ pub fn header_packet() -> [u8; PACKET_SIZE] {
     p
 }
 
+/// Enough to cancel the last bits of floating-point error when a product should
+/// land on a whole byte. Far below one byte of brightness, so it can never move
+/// a fractional level up a step.
+const ROUNDING_EPSILON: f64 = 1e-4;
+
 /// Data report for the given brightness levels (0-100, clamped).
 pub fn data_packet(top: u8, bottom: u8) -> [u8; PACKET_SIZE] {
+    data_packet_fine(f64::from(top), f64::from(bottom))
+}
+
+/// Data report for fractional brightness levels (0.0-100.0, clamped).
+///
+/// Animated effects use this so slow fades move in byte steps instead of whole
+/// percent. Whole levels produce exactly the same bytes as the integer path.
+pub fn data_packet_fine(top: f64, bottom: f64) -> [u8; PACKET_SIZE] {
     let mut p = [0u8; PACKET_SIZE];
     write_zone(&mut p, BOTTOM_OFFSET, bottom);
     write_zone(&mut p, TOP_OFFSET, top);
@@ -73,11 +86,15 @@ pub fn data_packet_slots(slots: &[(usize, [u8; 3])]) -> [u8; PACKET_SIZE] {
     p
 }
 
-fn write_zone(p: &mut [u8; PACKET_SIZE], offset: usize, brightness: u8) {
-    let b = u16::from(brightness.min(100));
+fn write_zone(p: &mut [u8; PACKET_SIZE], offset: usize, level: f64) {
+    // `clamp` keeps NaN as NaN, which the cast below turns into 0.
+    let level = level.clamp(0.0, 100.0);
     p[offset] = COLOR_CODE;
     for (i, c) in BASE_COLOR.iter().enumerate() {
-        p[offset + 1 + i] = (u16::from(*c) * b / 100) as u8;
+        let scaled = f64::from(*c) * level / 100.0;
+        p[offset + 1 + i] = (scaled + ROUNDING_EPSILON)
+            .floor()
+            .clamp(0.0, f64::from(*c)) as u8;
     }
 }
 
@@ -103,6 +120,47 @@ mod tests {
     fn brightness_scales_and_clamps() {
         assert_eq!(data_packet(15, 0)[5], (0xF2u16 * 15 / 100) as u8);
         assert_eq!(data_packet(250, 0)[5], 0xF2);
+    }
+
+    #[test]
+    fn whole_levels_match_the_integer_formula() {
+        for level in 0..=100u8 {
+            let fine = data_packet_fine(f64::from(level), f64::from(level));
+            for (i, c) in BASE_COLOR.iter().enumerate() {
+                let old = (u16::from(*c) * u16::from(level) / 100) as u8;
+                assert_eq!(fine[1 + i], old, "bottom level {level} channel {i}");
+                assert_eq!(fine[5 + i], old, "top level {level} channel {i}");
+            }
+            assert_eq!(data_packet(level, level), fine, "level {level}");
+        }
+    }
+
+    #[test]
+    fn fractional_levels_land_on_the_right_byte() {
+        // A whole 50% is exactly half of 0xF2.
+        assert_eq!(data_packet_fine(50.0, 0.0)[5], 121);
+        assert_eq!(data_packet_fine(50.4, 0.0)[5], 121);
+        assert_eq!(data_packet_fine(50.5, 0.0)[5], 122);
+        assert_eq!(data_packet_fine(0.0, 0.0)[5], 0);
+    }
+
+    #[test]
+    fn fractional_levels_are_clamped() {
+        assert_eq!(data_packet_fine(-10.0, 1000.0), data_packet(0, 100));
+    }
+
+    #[test]
+    fn finer_levels_never_go_backwards() {
+        let mut last = 0;
+        for tenth in 0..=1000 {
+            let byte = data_packet_fine(f64::from(tenth) / 10.0, 0.0)[5];
+            assert!(
+                byte >= last,
+                "level {tenth}/10 dropped from {last} to {byte}"
+            );
+            last = byte;
+        }
+        assert_eq!(last, 0xF2);
     }
 
     #[test]

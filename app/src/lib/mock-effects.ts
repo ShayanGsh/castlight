@@ -11,6 +11,9 @@ const FAST_PERIOD = 0.6;
 const MIN_BLINK_PERIOD = 0.72;
 const MIN_LIGHTNING_PERIOD = 1.4;
 
+/** How much of a shape's low end the LED cannot show smoothly. */
+const CUT = 0.05;
+
 function periodSecs(effect: ZoneEffect): number {
   const speed = Math.min(100, Math.max(1, effect.speed));
   const period = SLOW_PERIOD * Math.pow(FAST_PERIOD / SLOW_PERIOD, (speed - 1) / 99);
@@ -28,6 +31,11 @@ function effectRange(effect: ZoneEffect): [number, number] {
 function smooth(x: number): number {
   const value = Math.min(1, Math.max(0, x));
   return value * value * (3 - 2 * value);
+}
+
+/** Rescale a shape so its lowest `CUT` of the range sits at zero. */
+function floorCut(shape: number): number {
+  return Math.max(0, (shape - CUT) / (1 - CUT));
 }
 
 function hashU32(mut: number): number {
@@ -59,14 +67,18 @@ function valueNoise(position: number, seed: number): number {
 function beat(tau: number, at: number): number {
   const rise = 0.03;
   const span = 0.22;
+  const end = Math.exp(-5);
   const x = tau - at;
   if (x < 0 || x >= span) return 0;
   if (x < rise) return smooth(x / rise);
-  return Math.exp((-5 * (x - rise)) / (span - rise));
+  const fall = (x - rise) / (span - rise);
+  return (Math.exp(-5 * fall) - end) / (1 - end);
 }
 
 function flash(x: number): number {
-  return x >= 0 && x < 0.55 ? Math.exp(-5 * x) : 0;
+  const span = 0.55;
+  const end = Math.exp(-5 * span);
+  return x >= 0 && x < span ? (Math.exp(-5 * x) - end) / (1 - end) : 0;
 }
 
 function shapeAt(effect: ZoneEffect, t: number): number {
@@ -123,7 +135,10 @@ function level(effect: ZoneEffect, t: number): number {
   if (effect.effect === "solid") return max;
 
   const shape = Math.min(1, Math.max(0, shapeAt(effect, t)));
-  const value = min + (max - min) * shape;
+  // Solid (already returned above) and Blink are square on purpose; every
+  // other effect drops the dim tail that the LED cannot show smoothly.
+  const shaped = effect.effect === "blink" ? shape : floorCut(shape);
+  const value = min + (max - min) * shaped;
   return Math.min(100, Math.max(0, Math.round(value)));
 }
 

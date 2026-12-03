@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "castlight-app"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "castlight-core",
  "castlight-sign",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "castlight-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arboard",
  "castlight-core",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "castlight-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "hidapi",
  "serde",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "castlight-install"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "dirs 7.0.0",
  "mslnk",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "castlight-setup"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "castlight-install",
  "semver",
@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "castlight-sign"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

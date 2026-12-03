@@ -9,7 +9,7 @@
 //! so dragging a speed slider does not make the lights jump.
 
 use crate::device::{self, Error, Found, Light};
-use crate::effects::Scene;
+use crate::effects::{round_levels, Scene};
 use crate::instance::LightingLock;
 use crate::model::MicModel;
 use crate::protocol::FRAME_INTERVAL_MS;
@@ -78,6 +78,13 @@ pub struct Driver {
 
 /// How often frames are sent while there is something to show.
 const FRAME_INTERVAL: Duration = Duration::from_millis(FRAME_INTERVAL_MS);
+/// How much of a frame wait is left to `thread::sleep` rather than the command
+/// channel. `recv_timeout` is the only wait that reacts to commands, but on
+/// Windows its timeout has a ~15.6 ms granularity, which made frames alternate
+/// roughly 46/62 ms against the 55 ms grid. Sleeping the last stretch uses the
+/// high-resolution timer (measured 54.3-55.6 ms spacing). A command that turns
+/// up in that final stretch is simply handled after the frame.
+const FRAME_WAIT_SLACK: Duration = Duration::from_millis(20);
 /// How long to wait before looking for a missing mic again.
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 /// How often a quiet mic (MicWave) is checked for being unplugged. While
@@ -193,9 +200,11 @@ fn run<F: Fn(Status)>(mut api: HidApi, rx: Receiver<Command>, mut scene: Scene, 
             next_connect = Instant::now() + RETRY_INTERVAL;
         }
 
-        let mut levels = scene.levels(clock.elapsed());
+        // The mic gets the fractional level; the whole percent values only feed
+        // the listener, so the UI sees exactly what it did before.
+        let mut fine = scene.levels_fine(clock.elapsed());
 
-        match (light.as_ref(), levels) {
+        match (light.as_ref(), fine) {
             // MicWave: send nothing at all and let the mic's wave take over.
             // The handle is kept so status stays accurate, but presence is
             // polled now and then because no write will reveal an unplug.
@@ -225,11 +234,12 @@ fn run<F: Fn(Status)>(mut api: HidApi, rx: Receiver<Command>, mut scene: Scene, 
             }
             (Some(l), Some([bottom, top])) => {
                 if now >= next_frame {
-                    match l.send_frame(top, bottom) {
+                    match l.send_frame_fine(top, bottom) {
                         Ok(()) => {
-                            last_frame = Some([bottom, top]);
+                            let sent = round_levels([bottom, top]);
+                            last_frame = Some(sent);
                             if let Some(listener) = listener.as_ref() {
-                                notify(listener, &mut reported, [bottom, top]);
+                                notify(listener, &mut reported, sent);
                             }
                         }
                         Err(e) => {
@@ -252,48 +262,86 @@ fn run<F: Fn(Status)>(mut api: HidApi, rx: Receiver<Command>, mut scene: Scene, 
         // loop; the guards above decide whether a frame is actually due.
         let deadline = if light.is_none() {
             next_connect
-        } else if levels.is_some() {
+        } else if fine.is_some() {
             next_frame
         } else {
             next_presence
         };
         let wait = deadline.saturating_duration_since(Instant::now());
+        // Frame spacing is what the eye sees, so it is the only wait that needs
+        // the precise tail; connect and presence can be lazy.
+        let waiting_for_frame = light.is_some() && fine.is_some();
 
-        match rx.recv_timeout(wait) {
-            Ok(first) => {
-                // Apply this command and every other one already queued,
-                // keeping only the latest scene, before the next frame: a
-                // slider storm must not turn into a frame storm.
-                let mut pending = Some(first);
-                while let Some(command) = pending {
-                    match command {
-                        Command::Stop => return,
-                        Command::SetScene(s) => scene = s,
-                        Command::SetListener(l) => {
-                            listener = l;
-                            reported.reset();
+        match plan_wait(wait, waiting_for_frame) {
+            Wait::Precise(wait) => {
+                // No command can shorten this stretch: wake-ups are in the
+                // past, so anything sent now is handled after the frame.
+                thread::sleep(wait);
+            }
+            Wait::Coarse(wait) => match rx.recv_timeout(wait) {
+                Ok(first) => {
+                    // Apply this command and every other one already queued,
+                    // keeping only the latest scene, before the next frame: a
+                    // slider storm must not turn into a frame storm.
+                    let mut pending = Some(first);
+                    while let Some(command) = pending {
+                        match command {
+                            Command::Stop => return,
+                            Command::SetScene(s) => scene = s,
+                            Command::SetListener(l) => {
+                                listener = l;
+                                reported.reset();
+                            }
+                        }
+                        pending = match rx.try_recv() {
+                            Ok(command) => Some(command),
+                            Err(TryRecvError::Empty) => None,
+                            Err(TryRecvError::Disconnected) => return,
+                        };
+                    }
+                    // The new scene decides what the next deadline is, so a
+                    // switch away from MicWave must not wait for the presence
+                    // poll.
+                    fine = scene.levels_fine(clock.elapsed());
+                    // A listener installed between frames gets what is already
+                    // on the mic right away; dedup keeps it quiet until that
+                    // changes.
+                    if fine.is_some() {
+                        if let (Some(listener), Some(sent)) = (listener.as_ref(), last_frame) {
+                            notify(listener, &mut reported, sent);
                         }
                     }
-                    pending = match rx.try_recv() {
-                        Ok(command) => Some(command),
-                        Err(TryRecvError::Empty) => None,
-                        Err(TryRecvError::Disconnected) => return,
-                    };
                 }
-                // The new scene decides what the next deadline is, so a switch
-                // away from MicWave must not wait for the presence poll.
-                levels = scene.levels(clock.elapsed());
-                // A listener installed between frames gets what is already on
-                // the mic right away; dedup keeps it quiet until that changes.
-                if levels.is_some() {
-                    if let (Some(listener), Some(sent)) = (listener.as_ref(), last_frame) {
-                        notify(listener, &mut reported, sent);
-                    }
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
         }
+    }
+}
+
+/// The two ways the driver can wait for its next deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// Wait on the command channel: a command can shorten the wait, but the
+    /// timeout is only as accurate as the OS timer (about 15.6 ms on Windows).
+    Coarse(Duration),
+    /// `thread::sleep`: accurate on Windows, but commands that arrive during it
+    /// are handled after the next frame.
+    Precise(Duration),
+}
+
+/// How to wait `wait` until the next deadline.
+///
+/// Only frame deadlines get the precise tail. A non-frame wait stays wholly on
+/// the command channel, and a frame wait longer than the slack is served
+/// coarse first: the loop comes back for the precise remainder.
+fn plan_wait(wait: Duration, frame: bool) -> Wait {
+    if !frame {
+        Wait::Coarse(wait)
+    } else if wait > FRAME_WAIT_SLACK {
+        Wait::Coarse(wait - FRAME_WAIT_SLACK)
+    } else {
+        Wait::Precise(wait)
     }
 }
 
@@ -357,6 +405,60 @@ mod tests {
     use super::*;
 
     const INTERVAL: Duration = Duration::from_millis(55);
+
+    #[test]
+    fn a_long_frame_wait_leaves_only_the_slack_to_a_precise_sleep() {
+        assert_eq!(
+            plan_wait(INTERVAL, true),
+            Wait::Coarse(INTERVAL - FRAME_WAIT_SLACK)
+        );
+    }
+
+    #[test]
+    fn the_last_part_of_a_frame_wait_is_slept_precisely() {
+        assert_eq!(
+            plan_wait(FRAME_WAIT_SLACK, true),
+            Wait::Precise(FRAME_WAIT_SLACK)
+        );
+        assert_eq!(
+            plan_wait(Duration::from_millis(3), true),
+            Wait::Precise(Duration::from_millis(3))
+        );
+        assert_eq!(
+            plan_wait(Duration::ZERO, true),
+            Wait::Precise(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn connect_and_presence_waits_stay_on_the_command_channel() {
+        assert_eq!(
+            plan_wait(Duration::from_secs(2), false),
+            Wait::Coarse(Duration::from_secs(2))
+        );
+        assert_eq!(
+            plan_wait(Duration::ZERO, false),
+            Wait::Coarse(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn a_frame_wait_is_covered_exactly_by_coarse_then_precise() {
+        for ms in [0, 1, 19, 20, 21, 55, 1_234] {
+            let wait = Duration::from_millis(ms);
+            match plan_wait(wait, true) {
+                Wait::Coarse(coarse) => {
+                    assert_eq!(coarse + FRAME_WAIT_SLACK, wait);
+                    // The remainder is what the precise sleep gets next time.
+                    assert_eq!(
+                        plan_wait(FRAME_WAIT_SLACK, true),
+                        Wait::Precise(FRAME_WAIT_SLACK)
+                    );
+                }
+                Wait::Precise(precise) => assert_eq!(precise, wait),
+            }
+        }
+    }
 
     #[test]
     fn a_frame_sent_on_time_keeps_the_grid() {

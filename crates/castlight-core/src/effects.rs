@@ -99,17 +99,36 @@ impl ZoneEffect {
         self.level_at(t.as_secs_f64(), self.period_secs())
     }
 
+    /// Brightness of this zone at `t`, 0.0-100.0, without rounding.
+    ///
+    /// Animated effects carry the fraction so a slow fade can use the full byte
+    /// resolution of the wire format instead of stepping whole percent.
+    pub fn level_fine(self, t: Duration) -> f64 {
+        self.level_fine_at(t.as_secs_f64(), self.period_secs())
+    }
+
     /// [`ZoneEffect::level`] with the cycle length already computed, so a
     /// scene that evaluates two zones of one effect only derives it once.
     fn level_at(self, t: f64, period: f64) -> u8 {
+        round_level(self.level_fine_at(t, period))
+    }
+
+    /// [`ZoneEffect::level_fine`] with the cycle length already computed.
+    fn level_fine_at(self, t: f64, period: f64) -> f64 {
         let (min, max) = self.range();
         if self.effect == Effect::Solid {
-            return max;
+            return f64::from(max);
         }
 
         let shape = self.shape_at(t, period).clamp(0.0, 1.0);
+        // Solid and Blink are square on purpose; every other effect loses the
+        // dim tail that the LED cannot show smoothly.
+        let shape = match self.effect {
+            Effect::Solid | Effect::Blink => shape,
+            _ => floor_cut(shape),
+        };
         let value = f64::from(min) + (f64::from(max) - f64::from(min)) * shape;
-        value.round().clamp(0.0, 100.0) as u8
+        value.clamp(0.0, 100.0)
     }
 
     /// Effective cycle length in seconds, including the photosensitivity caps.
@@ -259,17 +278,26 @@ impl Scene {
     /// Levels for the next frame as `[bottom, top]`, or `None` for
     /// [`Scene::MicWave`] (where no frame should be sent at all).
     ///
+    /// Whole percent, rounded. The mic itself is driven with
+    /// [`Scene::levels_fine`]; these are the values the UI and listener see.
+    ///
     /// The order matches the wire format's slots, so the driver can pass the
     /// two values straight to `send_frame` in reverse.
     pub fn levels(&self, t: Duration) -> Option<[u8; 2]> {
+        self.levels_fine(t).map(round_levels)
+    }
+
+    /// Like [`Scene::levels`], but with the fractional 0.0-100.0 level each
+    /// zone actually has at `t`.
+    pub fn levels_fine(&self, t: Duration) -> Option<[f64; 2]> {
         match *self {
-            Scene::Zones { top, bottom } => Some([bottom.level(t), top.level(t)]),
+            Scene::Zones { top, bottom } => Some([bottom.level_fine(t), top.level_fine(t)]),
             Scene::Linked { effect, phase } => {
                 let period = effect.period_secs();
                 let later = t + phase.offset(period);
                 Some([
-                    effect.level_at(t.as_secs_f64(), period),
-                    effect.level_at(later.as_secs_f64(), period),
+                    effect.level_fine_at(t.as_secs_f64(), period),
+                    effect.level_fine_at(later.as_secs_f64(), period),
                 ])
             }
             Scene::MicWave => None,
@@ -304,10 +332,37 @@ impl Scene {
     }
 }
 
+/// A fractional level rounded to whole percent, clamped to the accepted range.
+fn round_level(level: f64) -> u8 {
+    level.round().clamp(0.0, 100.0) as u8
+}
+
+/// `[bottom, top]` rounded to the whole percent the UI and listener expect.
+pub(crate) fn round_levels([bottom, top]: [f64; 2]) -> [u8; 2] {
+    [round_level(bottom), round_level(top)]
+}
+
+/// How much of a shape's low end the LED cannot show smoothly.
+///
+/// The LED only accepts brightness bytes 0..=242, and the dim bytes are huge
+/// perceptual jumps: 1 to 0 turns the light off, while 2 to 1 halves it. A
+/// curve that lingers in the last few percent therefore fades in a handful of
+/// visible steps, which reads as a low frame rate. Skipping the lowest 5% of
+/// every animated shape keeps the top exactly where it was, but makes the
+/// approach to the low point about three times steeper, so the tail finishes
+/// in a frame or two instead of crawling through 4, 3, 2, 1.
+const CUT: f64 = 0.05;
+
+/// Rescale a shape so its lowest [`CUT`] of the range sits at zero.
+fn floor_cut(shape: f64) -> f64 {
+    ((shape - CUT) / (1.0 - CUT)).max(0.0)
+}
+
 /// One heartbeat's envelope: quick rise, quick fall, silence.
 fn beat(tau: f64, at: f64) -> f64 {
     const RISE: f64 = 0.03;
     const SPAN: f64 = 0.22;
+    let end = (-5.0f64).exp();
 
     let x = tau - at;
     if !(0.0..SPAN).contains(&x) {
@@ -315,16 +370,23 @@ fn beat(tau: f64, at: f64) -> f64 {
     } else if x < RISE {
         smooth(x / RISE)
     } else {
-        (-5.0 * (x - RISE) / (SPAN - RISE)).exp()
+        // Normalized like Pulse's fall, so the beat reaches zero exactly at the
+        // end of its span instead of dropping from a few percent.
+        let fall = (x - RISE) / (SPAN - RISE);
+        ((-5.0 * fall).exp() - end) / (1.0 - end)
     }
 }
 
-/// A lightning flash: instant full brightness, then a quick exponential decay.
+/// A lightning flash: instant full brightness, then a quick decay that reaches
+/// zero exactly at the end of its span.
 fn flash(x: f64) -> f64 {
-    if !(0.0..0.55).contains(&x) {
+    const SPAN: f64 = 0.55;
+    let end = (-5.0 * SPAN).exp();
+
+    if !(0.0..SPAN).contains(&x) {
         0.0
     } else {
-        (-5.0 * x).exp()
+        ((-5.0 * x).exp() - end) / (1.0 - end)
     }
 }
 
@@ -404,12 +466,145 @@ mod tests {
     }
 
     #[test]
+    fn every_effect_stays_between_min_and_max_for_narrow_ranges() {
+        let ranges: [(u8, u8); 5] = [(0, 100), (10, 90), (0, 5), (97, 100), (40, 40)];
+
+        for effect in ALL_EFFECTS {
+            for (min, max) in ranges {
+                for speed in [1, 50, 100] {
+                    let zone = ZoneEffect::new(effect, speed, min, max);
+                    for ms in (0..3_000).step_by(7) {
+                        let fine = zone.level_fine(duration(ms));
+                        assert!(
+                            (f64::from(min)..=f64::from(max)).contains(&fine),
+                            "{effect:?} {min}..={max} at speed {speed} produced {fine} at {ms} ms"
+                        );
+                        let coarse = zone.level(duration(ms));
+                        assert!(
+                            (min..=max).contains(&coarse),
+                            "{effect:?} {min}..={max} at speed {speed} produced {coarse} at {ms} ms"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fades_reach_min_during_their_cycle() {
+        for effect in [Effect::Pulse, Effect::Breathing, Effect::Lightning] {
+            let zone = ZoneEffect::new(effect, 50, 7, 93);
+            let cycle = zone.period_secs();
+            for cycle_index in 0..3 {
+                let start = cycle_index as f64 * cycle;
+                let mut reached = false;
+                for ms in 0..(cycle * 1_000.0).round() as u64 {
+                    let t = start + f64::from(ms as u32) / 1_000.0;
+                    if zone.level(Duration::from_secs_f64(t)) == 7 {
+                        reached = true;
+                        break;
+                    }
+                }
+                assert!(
+                    reached,
+                    "{effect:?} never reached min in cycle {cycle_index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lightning_fade_has_no_sudden_downward_step() {
+        // The old flash ended at exp(-2.75) ~= 6% and dropped straight to zero.
+        let zone = ZoneEffect::new(Effect::Lightning, 50, 0, 100);
+        let mut previous = zone.level_fine(Duration::ZERO);
+        for ms in (10..=10_000).step_by(10) {
+            let level = zone.level_fine(duration(ms));
+            let drop = previous - level;
+            assert!(
+                drop <= 3.0,
+                "lightning dropped {drop:.1} points between {} and {ms} ms",
+                ms - 10
+            );
+            previous = level;
+        }
+    }
+
+    #[test]
+    fn beat_and_flash_finish_their_fades_at_zero() {
+        // Both used to stop a few percent above zero and then jump to nothing.
+        assert!(beat(0.22 - 1e-9, 0.0) < 1e-6);
+        assert!(flash(0.55 - 1e-9) < 1e-6);
+        // The onset is unchanged: a flash is instantly full, a beat peaks at
+        // the end of its short rise.
+        assert!((flash(0.0) - 1.0).abs() < 1e-9);
+        assert!((beat(0.03, 0.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn solid_uses_max_and_ignores_min() {
         let effect = ZoneEffect::new(Effect::Solid, 1, 0, 37);
         assert_eq!(effect.level(Duration::ZERO), 37);
         assert_eq!(effect.level(duration(1234)), 37);
 
         assert_eq!(Scene::solid(15, 0).levels(duration(999)).unwrap(), [0, 15]);
+    }
+
+    #[test]
+    fn fine_levels_round_to_the_reported_levels() {
+        for effect in ALL_EFFECTS {
+            for speed in [1, 50, 100] {
+                let zone = ZoneEffect::new(effect, speed, 10, 90);
+                for ms in (0..5_000).step_by(7) {
+                    let fine = zone.level_fine(duration(ms));
+                    assert!(
+                        (10.0..=90.0).contains(&fine),
+                        "{effect:?} at speed {speed} produced {fine} at {ms} ms"
+                    );
+                    assert_eq!(zone.level(duration(ms)), fine.round() as u8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scene_fine_levels_round_to_scene_levels() {
+        for effect in ALL_EFFECTS {
+            for phase in [Phase::Sync, Phase::Alternate, Phase::Travel] {
+                let scene = Scene::Linked {
+                    effect: ZoneEffect::new(effect, 40, 5, 95),
+                    phase,
+                };
+                for ms in (0..5_000).step_by(11) {
+                    assert_eq!(
+                        scene.levels_fine(duration(ms)).map(round_levels),
+                        scene.levels(duration(ms)),
+                        "{effect:?} {phase:?} at {ms} ms"
+                    );
+                }
+            }
+        }
+        assert_eq!(Scene::MicWave.levels_fine(duration(0)), None);
+    }
+
+    #[test]
+    fn a_slow_narrow_fade_uses_more_byte_steps_than_whole_percent() {
+        // 0-5% would step visibly when rounded to whole percent; carrying the
+        // fraction fills the bytes in between.
+        let zone = ZoneEffect::new(Effect::Breathing, 1, 0, 5);
+        let mut fine = std::collections::BTreeSet::new();
+        let mut coarse = std::collections::BTreeSet::new();
+        for ms in (0..10_000).step_by(5) {
+            let level = zone.level_fine(duration(ms));
+            fine.insert(crate::protocol::data_packet_fine(level, 0.0)[5]);
+            coarse.insert(zone.level(duration(ms)));
+        }
+        assert!(
+            fine.len() > coarse.len(),
+            "fine used {} byte steps, whole percent used {}",
+            fine.len(),
+            coarse.len()
+        );
     }
 
     #[test]
