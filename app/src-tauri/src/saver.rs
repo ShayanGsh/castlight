@@ -92,7 +92,7 @@ fn run(dir: PathBuf, rx: Receiver<Message>) {
             Ok(Message::Schedule(settings)) => {
                 // Restart the quiet period, but not for a value that is
                 // already waiting to be written.
-                if pending != Some(settings) {
+                if pending.as_ref() != Some(&settings) {
                     pending = Some(settings);
                     deadline = Some(Instant::now() + DEBOUNCE);
                 }
@@ -166,7 +166,7 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        Settings::load(dir)
+        Settings::load(dir).settings
     }
 
     #[test]
@@ -225,7 +225,7 @@ mod tests {
         saver.flush();
 
         assert_eq!(
-            Settings::load(dir.path()),
+            Settings::load(dir.path()).settings,
             Settings {
                 scene: Scene::solid(9, 3),
                 ..Settings::default()
@@ -245,7 +245,7 @@ mod tests {
         }
 
         assert_eq!(
-            Settings::load(dir.path()),
+            Settings::load(dir.path()).settings,
             Settings {
                 scene: Scene::solid(11, 22),
                 ..Settings::default()

@@ -26,7 +26,7 @@ const LEGACY_TOP: u8 = 15;
 const LEGACY_BOTTOM: u8 = 0;
 
 /// Persisted lighting scene and update preferences.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SettingsFile", into = "SettingsFile")]
 pub struct Settings {
     pub scene: Scene,
@@ -34,6 +34,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// Unix timestamp of the last update check, in seconds.
     pub last_update_check: Option<u64>,
+    /// Version that last started, so a newer launch can say "Updated to …".
+    pub last_run_version: Option<String>,
 }
 
 fn check_updates_default() -> bool {
@@ -46,16 +48,28 @@ impl Default for Settings {
             scene: Scene::solid(LEGACY_TOP, LEGACY_BOTTOM),
             check_updates: true,
             last_update_check: None,
+            last_run_version: None,
         }
     }
 }
 
+/// Settings read from disk, plus what the loader found there.
+///
+/// The two are kept apart because a file that predates [`Settings::last_run_version`]
+/// still means Castlight ran before, while no file at all means a fresh install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSettings {
+    pub settings: Settings,
+    /// Whether a settings file was there, whether or not it was valid.
+    pub file_existed: bool,
+}
+
 impl Settings {
     /// Every value brought into the range the device accepts.
-    pub fn clamped(self) -> Self {
+    pub fn clamped(&self) -> Self {
         Settings {
             scene: self.scene.clamped(),
-            ..self
+            ..self.clone()
         }
     }
 
@@ -64,29 +78,45 @@ impl Settings {
         dir.join(FILE_NAME)
     }
 
-    /// Read settings from `dir`, falling back to the defaults on any problem.
-    pub fn load(dir: &Path) -> Self {
+    /// Read settings from `dir`, falling back to the defaults on any problem,
+    /// and report whether a settings file was found so callers can tell a
+    /// fresh install from an older one.
+    pub fn load(dir: &Path) -> LoadedSettings {
         let path = Self::path(dir);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return LoadedSettings {
+                    settings: Self::default(),
+                    file_existed: false,
+                };
+            }
             Err(e) => {
                 eprintln!(
                     "settings: cannot read {}: {e}; using defaults",
                     path.display()
                 );
-                return Self::default();
+                return LoadedSettings {
+                    settings: Self::default(),
+                    file_existed: true,
+                };
             }
         };
 
         match serde_json::from_str::<Settings>(&text) {
-            Ok(settings) => settings.clamped(),
+            Ok(settings) => LoadedSettings {
+                settings: settings.clamped(),
+                file_existed: true,
+            },
             Err(e) => {
                 eprintln!(
                     "settings: {} is invalid ({e}); using defaults",
                     path.display()
                 );
-                Self::default()
+                LoadedSettings {
+                    settings: Self::default(),
+                    file_existed: true,
+                }
             }
         }
     }
@@ -131,6 +161,8 @@ struct SettingsFile {
     check_updates: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_update_check: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_run_version: Option<String>,
 }
 
 impl Default for SettingsFile {
@@ -141,6 +173,7 @@ impl Default for SettingsFile {
             bottom: None,
             check_updates: check_updates_default(),
             last_update_check: None,
+            last_run_version: None,
         }
     }
 }
@@ -163,6 +196,7 @@ impl From<SettingsFile> for Settings {
             scene,
             check_updates: file.check_updates,
             last_update_check: file.last_update_check,
+            last_run_version: file.last_run_version,
         }
     }
 }
@@ -176,6 +210,7 @@ impl From<Settings> for SettingsFile {
             bottom: Some(bottom),
             check_updates: settings.check_updates,
             last_update_check: settings.last_update_check,
+            last_run_version: settings.last_run_version,
         }
     }
 }
@@ -222,7 +257,7 @@ mod tests {
     #[test]
     fn defaults_when_file_is_missing() {
         let dir = TempDir::new();
-        let settings = Settings::load(dir.path());
+        let settings = Settings::load(dir.path()).settings;
         assert_eq!(settings.scene, Scene::solid(15, 0));
         assert!(settings.check_updates);
         assert_eq!(settings.last_update_check, None);
@@ -233,10 +268,40 @@ mod tests {
         let dir = TempDir::new();
         fs::write(Settings::path(dir.path()), br#"{ "top": 10, "bottom": 5 }"#).unwrap();
 
-        let settings = Settings::load(dir.path());
+        let settings = Settings::load(dir.path()).settings;
         assert!(settings.check_updates);
         assert_eq!(settings.last_update_check, None);
         assert_eq!(settings.scene, Scene::solid(10, 5));
+    }
+
+    #[test]
+    fn last_run_version_is_optional_and_round_trips() {
+        let dir = TempDir::new();
+        fs::write(Settings::path(dir.path()), br#"{ "top": 10 }"#).unwrap();
+        assert_eq!(Settings::load(dir.path()).settings.last_run_version, None);
+
+        let saved = Settings {
+            last_run_version: Some("0.3.0".to_owned()),
+            ..Settings::default()
+        };
+        saved.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()).settings, saved);
+    }
+
+    #[test]
+    fn loader_reports_whether_the_file_existed() {
+        let dir = TempDir::new();
+        let fresh = Settings::load(dir.path());
+        assert!(!fresh.file_existed);
+        assert_eq!(fresh.settings, Settings::default());
+
+        // An older file with no `last_run_version` did exist, so the note can
+        // still be shown without guessing from other fields.
+        fs::write(Settings::path(dir.path()), br#"{ "top": 10 }"#).unwrap();
+        let old = Settings::load(dir.path());
+        assert!(old.file_existed);
+        assert_eq!(old.settings.last_run_version, None);
+        assert_eq!(old.settings.scene, Scene::solid(10, 0));
     }
 
     #[test]
@@ -248,7 +313,7 @@ mod tests {
         )
         .unwrap();
 
-        let settings = Settings::load(dir.path());
+        let settings = Settings::load(dir.path()).settings;
         assert_eq!(settings.scene, Scene::solid(15, 0));
         assert!(!settings.check_updates);
     }
@@ -266,7 +331,7 @@ mod tests {
         )
         .unwrap();
 
-        let settings = Settings::load(dir.path());
+        let settings = Settings::load(dir.path()).settings;
         assert_eq!(
             settings.scene,
             Scene::Linked {
@@ -296,7 +361,7 @@ mod tests {
         assert_eq!(value["bottom"], 73);
 
         // Loading still prefers the scene over the legacy peaks.
-        assert_eq!(Settings::load(dir.path()), saved);
+        assert_eq!(Settings::load(dir.path()).settings, saved);
     }
 
     #[test]
@@ -313,7 +378,7 @@ mod tests {
         assert_eq!(value["top"], 42);
         assert_eq!(value["bottom"], 7);
 
-        assert_eq!(Settings::load(dir.path()), saved);
+        assert_eq!(Settings::load(dir.path()).settings, saved);
     }
 
     #[test]
@@ -328,7 +393,7 @@ mod tests {
         };
         saved.save(dir.path()).unwrap();
 
-        assert_eq!(Settings::load(dir.path()), saved);
+        assert_eq!(Settings::load(dir.path()).settings, saved);
     }
 
     #[test]
@@ -337,7 +402,7 @@ mod tests {
         solid(10, 20).save(dir.path()).unwrap();
         solid(30, 40).save(dir.path()).unwrap();
 
-        assert_eq!(Settings::load(dir.path()), solid(30, 40));
+        assert_eq!(Settings::load(dir.path()).settings, solid(30, 40));
         assert!(!dir.path().join(TEMP_FILE_NAME).exists());
     }
 
@@ -346,7 +411,7 @@ mod tests {
         let dir = TempDir::new();
         fs::write(Settings::path(dir.path()), b"{ not json").unwrap();
 
-        assert_eq!(Settings::load(dir.path()), Settings::default());
+        assert_eq!(Settings::load(dir.path()).settings, Settings::default());
     }
 
     #[test]
@@ -354,7 +419,7 @@ mod tests {
         let dir = TempDir::new();
         fs::write(Settings::path(dir.path()), br#"{ "top": 250 }"#).unwrap();
 
-        assert_eq!(Settings::load(dir.path()), solid(100, 0));
+        assert_eq!(Settings::load(dir.path()).settings, solid(100, 0));
     }
 
     #[test]
@@ -368,7 +433,7 @@ mod tests {
         )
         .unwrap();
 
-        let settings = Settings::load(dir.path());
+        let settings = Settings::load(dir.path()).settings;
         assert_eq!(
             settings.scene,
             Scene::Linked {
@@ -385,6 +450,6 @@ mod tests {
 
         Settings::default().save(&nested).unwrap();
 
-        assert_eq!(Settings::load(&nested), Settings::default());
+        assert_eq!(Settings::load(&nested).settings, Settings::default());
     }
 }

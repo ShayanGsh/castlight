@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**Improved**
+
+- "What's new" in the update banner shows formatted notes instead of raw
+  text.
+- After an update, Castlight opens its window again and says which version
+  it updated to.
+
 ## 0.3.0
 
 Lighting effects.

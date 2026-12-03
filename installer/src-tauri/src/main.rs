@@ -310,12 +310,30 @@ fn update_quiet(env: &mut dyn Env, relaunch: bool) -> Result<(), QuietFailure> {
 
     if was_running || relaunch {
         let app = installed_app_path_with(env);
-        log(&format!("restarting {} --minimized", app.display()));
+        let args = restart_args(relaunch);
+        let command = if args.is_empty() {
+            app.display().to_string()
+        } else {
+            format!("{} {}", app.display(), args.join(" "))
+        };
+        log(&format!("restarting {command}"));
         env.processes()
-            .spawn_detached(&app, &["--minimized"])
+            .spawn_detached(&app, args)
             .map_err(|e| QuietFailure::Failed(e.to_string()))?;
     }
     Ok(())
+}
+
+/// Arguments for the app started after a quiet update.
+///
+/// The updater always passes `--relaunch`, and updates are user-initiated, so
+/// the window must come back. Only the autostart entry uses `--minimized`.
+fn restart_args(relaunch: bool) -> &'static [&'static str] {
+    if relaunch {
+        &[]
+    } else {
+        &["--minimized"]
+    }
 }
 
 fn same_existing_file(left: &Path, right: &Path) -> bool {
@@ -386,4 +404,19 @@ fn show_error(message: &str) {
 #[cfg(not(windows))]
 fn show_error(message: &str) {
     eprintln!("castlight-setup: {message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relaunch_after_an_update_opens_the_window() {
+        assert!(restart_args(true).is_empty());
+    }
+
+    #[test]
+    fn a_plain_restart_stays_in_the_tray() {
+        assert_eq!(restart_args(false), &["--minimized"]);
+    }
 }

@@ -1,7 +1,7 @@
 //! Shared app state and the commands the frontend calls.
 
 use crate::saver::Saver;
-use crate::settings::Settings;
+use crate::settings::{LoadedSettings, Settings};
 use castlight_core::{Driver, FrameListener, Scene, Status};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -96,17 +96,41 @@ struct Inner {
     lights_off: bool,
     status: DeviceStatus,
     driver: Option<Driver>,
+    /// Version this launch replaced, for the one-time note.
+    updated: Option<String>,
 }
 
 impl AppState {
-    pub fn new(config_dir: PathBuf, settings: Settings) -> Self {
+    pub fn new(config_dir: PathBuf, loaded: LoadedSettings) -> Self {
+        let running = crate::updater::current_version();
+        let mut settings = loaded.settings.clamped();
+        // A file without the field means an older Castlight ran, while no file
+        // at all is a fresh install that must stay quiet.
+        let last_run = match (loaded.file_existed, settings.last_run_version.as_deref()) {
+            (false, _) => crate::updated::LastRun::FreshInstall,
+            (true, None) => crate::updated::LastRun::NoVersion,
+            (true, Some(stored)) => crate::updated::LastRun::Version(stored),
+        };
+        let updated = crate::updated::updated_note(last_run, running);
+
+        // Remember the version that started, so the note is one-time. A first
+        // install stores it without announcing anything.
+        let changed = settings.last_run_version.as_deref() != Some(running);
+        settings.last_run_version = Some(running.to_owned());
+
+        let saver = Saver::start(config_dir);
+        if changed {
+            saver.schedule(settings.clone());
+        }
+
         AppState {
-            saver: Saver::start(config_dir),
+            saver,
             inner: Mutex::new(Inner {
-                settings: settings.clamped(),
+                settings,
                 lights_off: false,
                 status: DeviceStatus::default(),
                 driver: None,
+                updated,
             }),
         }
     }
@@ -162,6 +186,11 @@ impl AppState {
         }
     }
 
+    /// The version to announce once, after an update replaced the app.
+    pub fn updated_note(&self) -> Option<String> {
+        self.lock().updated.clone()
+    }
+
     /// Apply a scene to the device, keep it in memory and persist it.
     ///
     /// The device sees every change at once; the file is only written once the
@@ -179,7 +208,7 @@ impl AppState {
                     driver.set_scene(scene);
                 }
             }
-            inner.settings
+            inner.settings.clone()
         };
 
         self.saver.schedule(settings);
@@ -221,7 +250,7 @@ impl AppState {
         let settings = {
             let mut inner = self.lock();
             inner.settings.check_updates = enabled;
-            inner.settings
+            inner.settings.clone()
         };
         self.saver.schedule(settings);
     }
@@ -231,7 +260,7 @@ impl AppState {
         let settings = {
             let mut inner = self.lock();
             inner.settings.last_update_check = Some(epoch);
-            inner.settings
+            inner.settings.clone()
         };
         self.saver.schedule(settings);
     }
@@ -269,4 +298,9 @@ pub fn get_scene(state: tauri::State<'_, AppState>) -> Scene {
 #[tauri::command]
 pub fn set_scene(state: tauri::State<'_, AppState>, scene: Scene) -> Result<(), String> {
     state.set_scene(scene)
+}
+
+#[tauri::command]
+pub fn get_updated_note(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.updated_note()
 }

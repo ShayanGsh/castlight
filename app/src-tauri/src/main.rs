@@ -5,6 +5,7 @@ mod commands;
 mod saver;
 mod settings;
 mod tray;
+mod updated;
 mod updater;
 mod window;
 
@@ -45,8 +46,9 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
-            let settings = Settings::load(&config_dir);
-            app.manage(AppState::new(config_dir, settings));
+            let loaded = Settings::load(&config_dir);
+            let scene = loaded.settings.scene;
+            app.manage(AppState::new(config_dir, loaded));
 
             let updater = updater::Updater::new();
             app.manage(updater.clone());
@@ -56,7 +58,7 @@ fn main() {
             // Emitting on the handle reaches every window, including one built
             // again after the old one was destroyed.
             let handle = app.handle().clone();
-            match Driver::start(settings.scene, move |status| {
+            match Driver::start(scene, move |status| {
                 let status = DeviceStatus::from(status);
                 if let Some(state) = handle.try_state::<AppState>() {
                     state.set_status(status.clone());
@@ -99,7 +101,8 @@ fn main() {
             updater::check_for_updates,
             updater::install_update,
             updater::set_check_updates,
-            updater::get_app_version
+            updater::get_app_version,
+            commands::get_updated_note
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

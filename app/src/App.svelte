@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import { invoke, listenEvent, openExternal } from "./lib/backend";
+  import { parseNotes, type InlineToken } from "./lib/notes";
   import MicPreview from "./lib/mics/MicPreview.svelte";
   import Slider from "./lib/ui/Slider.svelte";
   import Toggle from "./lib/ui/Toggle.svelte";
@@ -117,12 +118,21 @@
   let checkRequested = $state(false);
   let checkResult = $state("");
 
+  /** Version this launch replaced, shown once as a small note. */
+  let updatedTo = $state<string | null>(null);
+  let updatedDismissed = $state(false);
+
   let showUpdateBanner = $derived(
     update.state === "available" ||
       update.state === "downloading" ||
       update.state === "ready" ||
       update.state === "error",
   );
+  /** Notes are plain Markdown; this is the safe token view of them. */
+  let updateNotes = $derived.by(() => {
+    const notes = update.notes?.trim() ?? "";
+    return parseNotes(notes || "No release notes for this version.");
+  });
   let updateProgress = $derived(
     Math.min(100, Math.max(0, Math.round(update.progress ?? 0))),
   );
@@ -315,6 +325,19 @@
     );
   }
 
+  function openNoteLink(url: string) {
+    openExternal(url).catch((error: unknown) =>
+      console.warn("could not open the release link", error),
+    );
+  }
+
+  function openReleaseNotes() {
+    if (!updatedTo) return;
+    openNoteLink(
+      `https://github.com/ShayanGsh/castlight/releases/tag/v${encodeURIComponent(updatedTo)}`,
+    );
+  }
+
   function applyUpdate(status: UpdateStatus) {
     update = status;
     // Notes belong to the offer, not to a download in progress.
@@ -462,6 +485,13 @@
           .catch((error: unknown) =>
             console.warn("get_app_version failed", error),
           );
+        invoke<string | null>("get_updated_note")
+          .then((version) => {
+            if (!disposed && version) updatedTo = version;
+          })
+          .catch((error: unknown) =>
+            console.warn("get_updated_note failed", error),
+          );
         invoke<UpdateStatus>("get_update_status")
           .then((status) => {
             if (!disposed) applyUpdate(status);
@@ -484,7 +514,61 @@
   });
 </script>
 
+{#snippet inlineNotes(tokens: InlineToken[])}
+  {#each tokens as token, index (index)}
+    {#if token.type === "bold"}
+      <strong class="note-bold">{token.text}</strong>
+    {:else if token.type === "code"}
+      <code class="note-code">{token.text}</code>
+    {:else if token.type === "link"}
+      <button
+        type="button"
+        class="note-link"
+        onclick={() => openNoteLink(token.url)}
+      >
+        {token.text}
+      </button>
+    {:else}
+      {token.text}
+    {/if}
+  {/each}
+{/snippet}
+
 <main class="window">
+  {#if updatedTo && !updatedDismissed}
+    <section class="banner" aria-live="polite">
+      <div class="banner-row">
+        <p class="banner-text">
+          Updated to <span class="banner-version">{updatedTo}</span>
+        </p>
+        <div class="banner-actions">
+          <button type="button" class="banner-link" onclick={openReleaseNotes}>
+            What's new
+          </button>
+          <button
+            type="button"
+            class="banner-dismiss"
+            aria-label="Dismiss"
+            onclick={() => (updatedDismissed = true)}
+          >
+            <svg
+              viewBox="0 0 20 20"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="m5 5 10 10M15 5 5 15" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </section>
+  {/if}
+
   {#if showUpdateBanner}
     <section
       class="banner"
@@ -512,9 +596,19 @@
           </div>
         </div>
         {#if notesOpen}
-          <p class="banner-notes">
-            {update.notes?.trim() || "No release notes for this version."}
-          </p>
+          <div class="banner-notes">
+            {#each updateNotes as block, index (index)}
+              {#if block.type === "list"}
+                <ul class="note-list">
+                  {#each block.items as item, itemIndex (itemIndex)}
+                    <li>{@render inlineNotes(item)}</li>
+                  {/each}
+                </ul>
+              {:else}
+                <p class="note-para">{@render inlineNotes(block.tokens)}</p>
+              {/if}
+            {/each}
+          </div>
         {/if}
       {:else if update.state === "downloading"}
         <div class="banner-row">
@@ -1006,6 +1100,26 @@
     color: var(--cl-text);
   }
 
+  .banner-dismiss {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--cl-radius-sm);
+    background: transparent;
+    color: var(--cl-text-faint);
+    cursor: pointer;
+  }
+
+  .banner-dismiss:hover {
+    background: var(--cl-raised);
+    color: var(--cl-text);
+  }
+
   .banner-primary,
   .banner-secondary {
     display: inline-flex;
@@ -1053,9 +1167,63 @@
     color: var(--cl-text-muted);
     font-size: var(--cl-text-xs);
     line-height: 1.45;
-    white-space: pre-wrap;
     user-select: text;
     -webkit-user-select: text;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--cl-line-strong) transparent;
+  }
+
+  .note-para {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .note-para + .note-para,
+  .note-para + .note-list,
+  .note-list + .note-para,
+  .note-list + .note-list {
+    margin-top: var(--cl-space-2);
+  }
+
+  .note-list {
+    margin: 0;
+    padding-left: 1.1em;
+    list-style: disc;
+  }
+
+  .note-list li::marker {
+    color: var(--cl-text-faint);
+  }
+
+  .note-bold {
+    color: var(--cl-text);
+    font-weight: var(--cl-weight-medium);
+  }
+
+  .note-code {
+    padding: 0 3px;
+    border-radius: 3px;
+    background: var(--cl-raised);
+    color: var(--cl-text);
+    font-family: var(--cl-font-mono);
+    font-size: 0.95em;
+  }
+
+  .note-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--cl-accent);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--cl-line-strong);
+    text-underline-offset: 2px;
+  }
+
+  .note-link:hover {
+    color: var(--cl-text);
   }
 
   .banner-percent {

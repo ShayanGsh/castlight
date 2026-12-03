@@ -541,7 +541,7 @@ pub fn verify_download(public_key: &str, setup: &Path, signature: &Path) -> bool
     verify_signature_file(public_key, &bytes, &contents)
 }
 
-fn current_version() -> &'static str {
+pub(crate) fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 

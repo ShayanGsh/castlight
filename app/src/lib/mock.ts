@@ -4,7 +4,8 @@
  *
  *   #disconnected  no mic, static scene preview
  *   #wave          the mic's built-in wave
- *   #update        an update is available
+ *   #update        an update is available, with Markdown release notes
+ *   #updated       the one-time note shown after an update
  *
  * Levels are generated at the driver's frame rate from the same shape maths,
  * so the preview behaves like the real app while the scene changes.
@@ -22,12 +23,13 @@ interface UpdateStatus {
   error?: string;
 }
 
-type Scenario = "connected" | "disconnected" | "update" | "wave";
+type Scenario = "connected" | "disconnected" | "update" | "updated" | "wave";
 
 const SCENARIOS: readonly Scenario[] = [
   "connected",
   "disconnected",
   "update",
+  "updated",
   "wave",
 ];
 
@@ -49,14 +51,28 @@ let scene: Scene =
 
 let checkUpdates = true;
 
+/** A release body with every note feature the banner understands. */
+const RELEASE_NOTES = [
+  "**New**",
+  "",
+  "- Effects remember their speed between launches",
+  "- `Solid` is still brightness-only",
+  "",
+  "Fixed a preview that could stutter while the mic reconnected.",
+  "",
+  "Read the [release notes](https://github.com/ShayanGsh/castlight/releases/tag/v0.3.0) for details.",
+].join("\n");
+
+function offeredUpdate(): UpdateStatus {
+  return {
+    state: "available",
+    version: "0.3.0",
+    notes: RELEASE_NOTES,
+  };
+}
+
 let updateStatus: UpdateStatus =
-  scenario === "update"
-    ? {
-        state: "available",
-        version: "0.3.0",
-        notes: "New lighting effects and a calmer preview.",
-      }
-    : { state: "idle" };
+  scenario === "update" ? offeredUpdate() : { state: "idle" };
 
 /**
  * Argument names each command declares in `src-tauri/src/commands.rs`, after
@@ -73,6 +89,7 @@ const COMMAND_ARGS: Readonly<Record<string, readonly string[]>> = {
   install_update: [],
   set_check_updates: ["enabled"],
   get_app_version: [],
+  get_updated_note: [],
 };
 
 /**
@@ -186,14 +203,7 @@ function checkForUpdates(): void {
   emit("update-status", updateStatus);
 
   window.setTimeout(() => {
-    updateStatus =
-      scenario === "update"
-        ? {
-            state: "available",
-            version: "0.3.0",
-            notes: "New lighting effects and a calmer preview.",
-          }
-        : { state: "idle" };
+    updateStatus = scenario === "update" ? offeredUpdate() : { state: "idle" };
     emit("update-status", updateStatus);
   }, 700);
 }
@@ -244,7 +254,9 @@ export async function invoke<T>(
       };
       return undefined as T;
     case "get_app_version":
-      return "0.2.0-mock" as T;
+      return "0.3.0-mock" as T;
+    case "get_updated_note":
+      return (scenario === "updated" ? "0.3.0" : null) as T;
     case "get_update_status":
       return updateStatus as T;
     case "check_for_updates":
