@@ -8,13 +8,16 @@ assert.deepEqual(parseInline("use `set_scene`"), [
   { type: "text", text: "use " },
   { type: "code", text: "set_scene" },
 ]);
-assert.deepEqual(parseInline("see [notes](https://github.com/x/y)"), [
+assert.deepEqual(parseInline("see [notes](https://github.com/ShayanGsh/castlight/releases)"), [
   { type: "text", text: "see " },
-  { type: "link", text: "notes", url: "https://github.com/x/y" },
+  { type: "link", text: "notes", url: "https://github.com/ShayanGsh/castlight/releases" },
 ]);
 assert.deepEqual(parseInline("see [notes](https://example.com/x)"), [
   { type: "text", text: "see " },
   { type: "text", text: "notes" },
+]);
+assert.deepEqual(parseInline("[o](https://github.com/other/repo)"), [
+  { type: "text", text: "o" },
 ]);
 assert.deepEqual(parseInline("[x](https://github.com.evil/x)"), [
   { type: "text", text: "x" },
@@ -28,7 +31,7 @@ assert.deepEqual(parseInline("### heading"), [
 ]);
 
 const blocks = parseNotes(
-  "**New**\r\n\r\n- one `code`\r\n- two\r\n\r\nPlain line\r\nwrapped [link](https://github.com/x).\r\n",
+  "**New**\r\n\r\n- one `code`\r\n- two\r\n\r\nPlain line\r\nwrapped [link](https://github.com/ShayanGsh/castlight/issues).\r\n",
 );
 assert.deepEqual(blocks, [
   { type: "paragraph", tokens: [{ type: "bold", text: "New" }] },
@@ -46,7 +49,7 @@ assert.deepEqual(blocks, [
     type: "paragraph",
     tokens: [
       { type: "text", text: "Plain line wrapped " },
-      { type: "link", text: "link", url: "https://github.com/x" },
+      { type: "link", text: "link", url: "https://github.com/ShayanGsh/castlight/issues" },
       { type: "text", text: "." },
     ],
   },

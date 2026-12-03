@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+
+- "What's new" in the "Updated to" note, and links in release notes, now
+  open in your browser.
+
 ## 0.3.1
 
 Smoother updates.

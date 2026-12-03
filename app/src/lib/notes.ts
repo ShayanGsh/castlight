@@ -18,7 +18,8 @@ export type NoteBlock =
   | { type: "list"; items: InlineToken[][] };
 
 /** Only links inside the project's own repository are opened. */
-const LINK_PREFIX = "https://github.com/";
+// Must stay within the opener scope in src-tauri/capabilities/default.json.
+const LINK_PREFIX = "https://github.com/ShayanGsh/castlight/";
 
 /** Split a release body into paragraphs and `- ` bullet lists. */
 export function parseNotes(source: string): NoteBlock[] {
