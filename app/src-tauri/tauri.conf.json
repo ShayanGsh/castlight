@@ -17,6 +17,7 @@
         "width": 420,
         "height": 560,
         "resizable": false,
+        "maximizable": false,
         "visible": false,
         "create": false
       }

@@ -6,6 +6,10 @@
 //! that needs it again builds a fresh one.
 
 use crate::commands::AppState;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use tauri::{
     AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -71,7 +75,10 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title(TITLE)
         .inner_size(WIDTH, HEIGHT)
-        .resizable(false);
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(true)
+        .fullscreen(false);
 
     // A window built at runtime does not pick up the application icon from the
     // bundle, so without this its taskbar button shows the generic icon.
@@ -85,15 +92,42 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     // Preview frames are only useful while this window exists. The listener is
     // installed after the build and dropped with the window, so a tray-only app
     // does no per-frame work.
+    //
+    // Windows still honors some shortcuts for a fixed-size window (Win+Up,
+    // fullscreen), so a resize that lands in either state is undone. The flag
+    // suppresses the resize event the restore itself produces.
+    let restoring = Arc::new(AtomicBool::new(false));
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            stop_preview(&handle);
+    window.on_window_event(move |event| match event {
+        WindowEvent::Destroyed => stop_preview(&handle),
+        WindowEvent::Resized(_) => {
+            if restoring.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            if let Some(window) = handle.get_webview_window(LABEL) {
+                leave_oversized(&window);
+            }
+            restoring.store(false, Ordering::SeqCst);
         }
+        _ => {}
     });
     start_preview(app);
 
     Ok(window)
+}
+
+/// Undo a maximize or fullscreen state a fixed-size window must never keep.
+fn leave_oversized<R: Runtime>(window: &WebviewWindow<R>) {
+    if window.is_maximized().unwrap_or(false) {
+        if let Err(e) = window.unmaximize() {
+            eprintln!("window: could not unmaximize: {e}");
+        }
+    }
+    if window.is_fullscreen().unwrap_or(false) {
+        if let Err(e) = window.set_fullscreen(false) {
+            eprintln!("window: could not leave fullscreen: {e}");
+        }
+    }
 }
 
 /// Let the driver's frames reach the freshly built window.

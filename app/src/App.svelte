@@ -931,7 +931,13 @@
     display: flex;
     flex-direction: column;
     gap: var(--cl-space-3);
-    height: 100vh;
+    /* Laid out at the designed 420x560 and never stretched beyond it: a larger
+       viewport (maximized, snapped, devtools) only adds background around it. */
+    width: 100%;
+    max-width: 420px;
+    height: 100%;
+    max-height: 560px;
+    margin: auto;
     padding: var(--cl-space-4);
     overflow: hidden;
     color: var(--cl-text);

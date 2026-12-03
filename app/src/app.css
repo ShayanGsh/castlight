@@ -7,6 +7,14 @@ body,
   height: 100%;
 }
 
+/* The window is only ever designed for 420x560; anything larger just centers it
+   over the background instead of stretching the controls. */
+#app {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 body {
   margin: 0;
   background: var(--cl-bg);
