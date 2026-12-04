@@ -41,3 +41,30 @@ jobs:
 
       - id: deployment
         uses: actions/deploy-pages@v5
+
+      - name: Notify IndexNow
+        continue-on-error: true
+        run: |
+          # Give the CDN a moment so the key file and pages are live when engines fetch them.
+          sleep 20
+          python3 - > /tmp/indexnow.json <<'PY'
+          import json, re, pathlib
+
+          xml = pathlib.Path("site/sitemap.xml").read_text(encoding="utf-8")
+          urls = re.findall(r"<loc>\s*(.*?)\s*</loc>", xml)
+          payload = {
+              "host": "shayangsh.github.io",
+              "key": "2f7c9a1e4b8d4c6e9a3f5b7d1c2e8f40",
+              "keyLocation": "https://shayangsh.github.io/castlight/2f7c9a1e4b8d4c6e9a3f5b7d1c2e8f40.txt",
+              "urlList": urls,
+          }
+          print(json.dumps(payload))
+          PY
+          status=$(curl --retry 2 --max-time 30 -sS -o /tmp/indexnow-response.txt -w '%{http_code}' \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            --data-binary @/tmp/indexnow.json \
+            https://api.indexnow.org/indexnow) || status=""
+          echo "IndexNow HTTP status: ${status:-network error}"
+          if [ "$status" != "200" ] && [ "$status" != "202" ]; then
+            echo "::warning::IndexNow submission did not succeed (status: ${status:-network error})"
+          fi

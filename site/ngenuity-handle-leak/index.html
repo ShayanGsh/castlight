@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NGENUITY handle leak (NGenuity2Helper.exe): how to check and fix</title>
+  <meta name="description" content="NGENUITY's helper, NGenuity2Helper.exe, can leak Windows handles until the whole PC slows down. How to check it in Task Manager and what you can do about it.">
+  <meta name="theme-color" content="#0f1116">
+  <link rel="canonical" href="https://shayangsh.github.io/castlight/ngenuity-handle-leak/">
+  <link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../assets/icon-256.png">
+  <link rel="stylesheet" href="../assets/tokens.css">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Castlight">
+  <meta property="og:title" content="NGENUITY handle leak (NGenuity2Helper.exe): how to check and fix">
+  <meta property="og:description" content="NGENUITY's helper, NGenuity2Helper.exe, can leak Windows handles until the whole PC slows down. How to check it in Task Manager and what you can do about it.">
+  <meta property="og:url" content="https://shayangsh.github.io/castlight/ngenuity-handle-leak/">
+  <meta property="og:image" content="https://shayangsh.github.io/castlight/assets/social-preview.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Castlight wordmark and app icon next to a QuadCast 2 microphone with its top light lit.">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="NGENUITY handle leak (NGenuity2Helper.exe): how to check and fix">
+  <meta name="twitter:description" content="NGENUITY's helper, NGenuity2Helper.exe, can leak Windows handles until the whole PC slows down. How to check it in Task Manager and what you can do about it.">
+  <meta name="twitter:image" content="https://shayangsh.github.io/castlight/assets/social-preview.png">
+  <meta name="twitter:image:alt" content="Castlight wordmark and app icon next to a QuadCast 2 microphone with its top light lit.">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "NGENUITY handle leak (NGenuity2Helper.exe): how to check and fix",
+    "description": "NGENUITY's helper, NGenuity2Helper.exe, can leak Windows handles until the whole PC slows down. How to check it in Task Manager and what you can do about it.",
+    "url": "https://shayangsh.github.io/castlight/ngenuity-handle-leak/",
+    "author": {
+      "@type": "Person",
+      "name": "Shayan"
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": "Castlight",
+      "url": "https://shayangsh.github.io/castlight/"
+    },
+    "dateModified": "2026-12-04",
+    "image": "https://shayangsh.github.io/castlight/assets/social-preview.png"
+  }
+  </script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Castlight",
+        "item": "https://shayangsh.github.io/castlight/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "NGENUITY handle leak",
+        "item": "https://shayangsh.github.io/castlight/ngenuity-handle-leak/"
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      background: var(--cl-bg);
+      color: var(--cl-text);
+      font-family: var(--cl-font);
+      font-size: var(--cl-text-md);
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+
+    a {
+      color: var(--cl-glow-1);
+      text-decoration-thickness: 1px;
+      text-underline-offset: 2px;
+    }
+
+    a:hover {
+      color: var(--cl-glow-2);
+    }
+
+    :where(a, summary, kbd):focus-visible {
+      outline: 2px solid var(--cl-glow-1);
+      outline-offset: 3px;
+      border-radius: var(--cl-radius-sm);
+    }
+
+    h1,
+    h2,
+    h3 {
+      margin: 0;
+      line-height: 1.2;
+      text-wrap: balance;
+    }
+
+    p {
+      text-wrap: pretty;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: 720px;
+      margin-inline: auto;
+      padding-inline: 16px;
+    }
+
+    .skip {
+      position: absolute;
+      left: 16px;
+      top: -100px;
+      z-index: 10;
+      padding: var(--cl-space-2) var(--cl-space-4);
+      background: var(--cl-raised);
+      color: var(--cl-text);
+      border: 1px solid var(--cl-line-strong);
+      border-radius: var(--cl-radius-md);
+      text-decoration: none;
+    }
+
+    .skip:focus {
+      top: 16px;
+    }
+
+    .crumbs {
+      padding-top: var(--cl-space-5);
+      font-size: var(--cl-text-sm);
+    }
+
+    .crumbs a {
+      color: var(--cl-text-muted);
+      text-decoration: none;
+    }
+
+    .crumbs a:hover {
+      color: var(--cl-glow-1);
+      text-decoration: underline;
+    }
+
+    .intro {
+      padding-block: var(--cl-space-4) var(--cl-space-6);
+    }
+
+    h1 {
+      max-width: 28ch;
+      font-family: var(--cl-font-display);
+      font-size: clamp(1.9rem, 4.8vw, 2.75rem);
+      font-weight: var(--cl-weight-bold);
+      letter-spacing: -0.02em;
+    }
+
+    .lede {
+      max-width: 62ch;
+      margin: var(--cl-space-4) 0 0;
+      color: var(--cl-text-muted);
+      font-size: clamp(1rem, 2.2vw, 1.125rem);
+    }
+
+    .section {
+      padding-block: var(--cl-space-6) 0;
+      border-top: 1px solid var(--cl-line);
+    }
+
+    .section h2 {
+      font-family: var(--cl-font-display);
+      font-size: clamp(1.35rem, 3vw, 1.65rem);
+      font-weight: var(--cl-weight-bold);
+      letter-spacing: -0.01em;
+    }
+
+    .section p {
+      margin: var(--cl-space-3) 0 0;
+    }
+
+    .bullets {
+      margin: var(--cl-space-3) 0 0;
+      padding-left: var(--cl-space-5);
+      color: var(--cl-text-muted);
+    }
+
+    .bullets li + li {
+      margin-top: var(--cl-space-1);
+    }
+
+    .card {
+      padding: var(--cl-space-5);
+      background: var(--cl-surface);
+      border: 1px solid var(--cl-line);
+      border-radius: var(--cl-radius-lg);
+      box-shadow: var(--cl-shadow);
+    }
+
+    .card h3 {
+      font-size: var(--cl-text-lg);
+      font-weight: var(--cl-weight-bold);
+    }
+
+    .card p {
+      margin: var(--cl-space-2) 0 0;
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    .grid {
+      display: grid;
+      gap: var(--cl-space-4);
+      margin-top: var(--cl-space-5);
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    }
+
+    .howto-card {
+      margin-top: var(--cl-space-4);
+    }
+
+    .howto {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: step;
+    }
+
+    .howto li {
+      counter-increment: step;
+      position: relative;
+      padding-left: 44px;
+    }
+
+    .howto li + li {
+      margin-top: var(--cl-space-4);
+    }
+
+    .howto li::before {
+      content: counter(step);
+      position: absolute;
+      left: 0;
+      top: -2px;
+      display: grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      border: 1px solid var(--cl-line-strong);
+      border-radius: var(--cl-radius-pill);
+      color: var(--cl-glow-1);
+      font-size: var(--cl-text-sm);
+      font-weight: var(--cl-weight-bold);
+      font-variant-numeric: tabular-nums;
+    }
+
+    kbd {
+      padding: 1px 5px;
+      background: var(--cl-raised);
+      border: 1px solid var(--cl-line-strong);
+      border-radius: var(--cl-radius-sm);
+      color: var(--cl-text);
+      font-family: var(--cl-font-mono);
+      font-size: var(--cl-text-sm);
+    }
+
+    code {
+      font-family: var(--cl-font-mono);
+      font-size: var(--cl-text-sm);
+      color: var(--cl-text);
+      overflow-wrap: anywhere;
+    }
+
+    .note {
+      margin: var(--cl-space-4) 0 0;
+      padding-top: var(--cl-space-3);
+      border-top: 1px solid var(--cl-line);
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    footer {
+      margin-top: var(--cl-space-7);
+      padding-block: var(--cl-space-6) var(--cl-space-7);
+      border-top: 1px solid var(--cl-line);
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    footer p {
+      margin: 0 0 var(--cl-space-2);
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--cl-space-2) var(--cl-space-4);
+      margin: 0 0 var(--cl-space-4);
+      padding: 0;
+      list-style: none;
+    }
+
+    .footer-fine {
+      color: var(--cl-text-muted);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <main id="main" class="wrap">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <a href="../">Back to Castlight</a>
+    </nav>
+
+    <header class="intro">
+      <h1>NGENUITY slowing your PC down? Check for the handle leak.</h1>
+      <p class="lede">NGENUITY's background helper, <code>NGenuity2Helper.exe</code>, can leak Windows handles. It opens handles and never closes them. Over hours and days that eats memory and slows the whole PC, games included.</p>
+    </header>
+
+    <section class="section" aria-labelledby="symptoms-title">
+      <h2 id="symptoms-title">Symptoms</h2>
+      <ul class="bullets">
+        <li>Games and the PC get slower the longer the PC stays on.</li>
+        <li>Restarting the PC fixes it for a while.</li>
+        <li>Ending the helper fixes it instantly.</li>
+      </ul>
+    </section>
+
+    <section class="section" aria-labelledby="measured-title">
+      <h2 id="measured-title">What we measured</h2>
+      <p>On one machine, the helper leaked about 76 handles per second. That works out to around 5 million a day.</p>
+      <p>After a day, games ran at half their frame rate. After a few days, 1 to 5 FPS. Ending the helper fixed it instantly.</p>
+      <p class="note">That was one machine, so results will vary from PC to PC.</p>
+    </section>
+
+    <section class="section" aria-labelledby="check-title">
+      <h2 id="check-title">How to check</h2>
+      <div class="card howto-card">
+        <ol class="howto">
+          <li>Open Task Manager with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>.</li>
+          <li>Go to the <strong>Details</strong> page.</li>
+          <li>Right-click a column header.</li>
+          <li>Choose <strong>Select columns</strong>.</li>
+          <li>Tick <strong>Handles</strong> and click <strong>OK</strong>.</li>
+          <li>Find <code>NGenuity2Helper.exe</code> in the list and read its Handles value.</li>
+        </ol>
+      </div>
+      <p>Most processes stay in the hundreds or low thousands. If this one is in the hundreds of thousands or millions, or climbs steadily while you watch, it is leaking.</p>
+    </section>
+
+    <section class="section" aria-labelledby="do-title">
+      <h2 id="do-title">What you can do</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Quick relief</h3>
+          <p>In Task Manager, right-click <code>NGenuity2Helper.exe</code> and choose <strong>End task</strong>. Memory comes back immediately. It starts leaking again the next time NGENUITY runs.</p>
+        </article>
+        <article class="card">
+          <h3>Take NGENUITY out of startup</h3>
+          <p>Open Settings, then Apps, then Startup, and turn NGENUITY off. Open it only when you change a setting. That is fine for devices that keep their settings onboard.</p>
+        </article>
+        <article class="card">
+          <h3>Devices that can't store settings</h3>
+          <p>Some devices can't do that. The HyperX QuadCast 2 can't store a lighting setting, so the app that sets its lights has to run all the time. <a href="../">Castlight</a> is a small tray app that does just that, without NGENUITY. You can read more on its home page or get the <a href="https://github.com/ShayanGsh/castlight/releases/latest">latest release</a>.</p>
+        </article>
+        <article class="card">
+          <h3>Restart the helper on a schedule</h3>
+          <p>A community project restarts the helper on a schedule: <a href="https://github.com/2xtidev/ngenuity-handle-leak-fix">ngenuity-handle-leak-fix on GitHub</a>.</p>
+        </article>
+        <article class="card">
+          <h3>Report it</h3>
+          <p>Report it to HyperX support with your NGENUITY version, so it gets fixed upstream.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <ul class="footer-links">
+        <li><a href="../">Castlight home</a></li>
+        <li><a href="https://github.com/ShayanGsh/castlight">GitHub</a></li>
+        <li><a href="https://github.com/ShayanGsh/castlight/releases">Releases</a></li>
+        <li><a href="https://github.com/ShayanGsh/castlight/blob/main/LICENSE">GPL-2.0</a></li>
+        <li><a href="https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md">Device support</a></li>
+      </ul>
+      <p>Lighting protocol worked out by <a href="https://github.com/Ors1mer/QuadcastRGB">QuadcastRGB</a> by Ors1mer. Thank you.</p>
+      <p class="footer-fine">Castlight isn't affiliated with HP or HyperX. HyperX, QuadCast and NGENUITY are trademarks of their owners.</p>
+    </div>
+  </footer>
+</body>
+</html>
