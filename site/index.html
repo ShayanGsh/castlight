@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Castlight: QuadCast 2 lighting control without NGENUITY</title>
+  <meta name="description" content="Castlight is a small Windows tray app that sets the HyperX QuadCast 2's brightness and effects without NGENUITY. Free and open source.">
+  <meta name="theme-color" content="#0f1116">
+  <link rel="canonical" href="https://shayangsh.github.io/castlight/">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-256.png">
+  <link rel="stylesheet" href="assets/tokens.css">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Castlight">
+  <meta property="og:title" content="Castlight: QuadCast 2 lighting control without NGENUITY">
+  <meta property="og:description" content="Castlight is a small Windows tray app that sets the HyperX QuadCast 2's brightness and effects without NGENUITY. Free and open source.">
+  <meta property="og:url" content="https://shayangsh.github.io/castlight/">
+  <meta property="og:image" content="https://shayangsh.github.io/castlight/assets/banner.png">
+  <meta property="og:image:width" content="2560">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Castlight: control your HyperX mic's lights. No NGENUITY needed.">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Castlight: QuadCast 2 lighting control without NGENUITY">
+  <meta name="twitter:description" content="Castlight is a small Windows tray app that sets the HyperX QuadCast 2's brightness and effects without NGENUITY. Free and open source.">
+  <meta name="twitter:image" content="https://shayangsh.github.io/castlight/assets/banner.png">
+  <meta name="twitter:image:alt" content="Castlight: control your HyperX mic's lights. No NGENUITY needed.">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Castlight",
+    "operatingSystem": "Windows",
+    "applicationCategory": "UtilitiesApplication",
+    "description": "Castlight is a small Windows tray app that sets the HyperX QuadCast 2's brightness and effects without NGENUITY. Free and open source.",
+    "url": "https://shayangsh.github.io/castlight/",
+    "downloadUrl": "https://github.com/ShayanGsh/castlight/releases/latest",
+    "license": "https://github.com/ShayanGsh/castlight/blob/main/LICENSE",
+    "image": "https://shayangsh.github.io/castlight/assets/banner.png",
+    "sameAs": ["https://github.com/ShayanGsh/castlight"],
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Does it work without NGENUITY?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Castlight controls the lights itself, so NGENUITY doesn't need to be running. Quit NGENUITY first, because two apps driving the lights will fight over them."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Why must it keep running?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "The QuadCast 2 can't store a lighting setting. It wants a fresh lighting frame about every 55 ms and falls back to its built-in wave shortly after they stop, so whatever app sets the lights has to keep running."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can it change the QuadCast 2's color?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. The QuadCast 2 only has brightness, not color."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does it touch my audio?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. The lights are their own USB device (03F0:09AF), separate from the microphone audio, so Castlight never touches your sound."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is it safe, and how do updates work?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Releases are built by GitHub Actions straight from the repository and come with a build attestation and a SHA256SUMS.txt. Castlight checks for a new version once a day. Every update is signature-checked before it runs, and you can turn the check off."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is it free?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Castlight is free and open source under GPL-2.0-only."
+        }
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      background: var(--cl-bg);
+      color: var(--cl-text);
+      font-family: var(--cl-font);
+      font-size: var(--cl-text-md);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+
+    a {
+      color: var(--cl-glow-1);
+      text-decoration-thickness: 1px;
+      text-underline-offset: 2px;
+    }
+
+    a:hover {
+      color: var(--cl-glow-2);
+    }
+
+    :where(a, summary):focus-visible {
+      outline: 2px solid var(--cl-glow-1);
+      outline-offset: 3px;
+      border-radius: var(--cl-radius-sm);
+    }
+
+    h1,
+    h2,
+    h3 {
+      margin: 0;
+      line-height: 1.2;
+      text-wrap: balance;
+    }
+
+    p {
+      text-wrap: pretty;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: 1040px;
+      margin-inline: auto;
+      padding-inline: 16px;
+    }
+
+    .skip {
+      position: absolute;
+      left: 16px;
+      top: -100px;
+      z-index: 10;
+      padding: var(--cl-space-2) var(--cl-space-4);
+      background: var(--cl-raised);
+      color: var(--cl-text);
+      border: 1px solid var(--cl-line-strong);
+      border-radius: var(--cl-radius-md);
+      text-decoration: none;
+    }
+
+    .skip:focus {
+      top: 16px;
+    }
+
+    .hero {
+      padding-block: var(--cl-space-7) var(--cl-space-6);
+      text-align: center;
+    }
+
+    .app-icon {
+      width: 88px;
+      height: 88px;
+      margin: 0 auto var(--cl-space-5);
+      border-radius: var(--cl-radius-xl);
+      box-shadow: var(--cl-shadow);
+    }
+
+    h1 {
+      max-width: 20ch;
+      margin-inline: auto;
+      font-family: var(--cl-font-display);
+      font-size: clamp(2rem, 5.2vw, 3.5rem);
+      font-weight: var(--cl-weight-bold);
+      letter-spacing: -0.02em;
+    }
+
+    .subline {
+      max-width: 56ch;
+      margin: var(--cl-space-4) auto 0;
+      color: var(--cl-text-muted);
+      font-size: clamp(1rem, 2.2vw, 1.125rem);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: var(--cl-space-3);
+      margin-top: var(--cl-space-5);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      padding: var(--cl-space-3) var(--cl-space-5);
+      border: 1px solid transparent;
+      border-radius: var(--cl-radius-md);
+      font: inherit;
+      font-weight: var(--cl-weight-bold);
+      text-decoration: none;
+      transition:
+        transform var(--cl-dur-fast) var(--cl-ease),
+        box-shadow var(--cl-dur-base) var(--cl-ease),
+        background-color var(--cl-dur-fast) var(--cl-ease),
+        border-color var(--cl-dur-fast) var(--cl-ease);
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn-primary {
+      background: var(--cl-gradient);
+      color: var(--cl-accent-text);
+      box-shadow: var(--cl-glow-sm);
+    }
+
+    .btn-primary:hover {
+      color: var(--cl-accent-text);
+      box-shadow: var(--cl-glow-md);
+    }
+
+    .btn-secondary {
+      background: transparent;
+      border-color: var(--cl-line);
+      color: var(--cl-text);
+    }
+
+    .btn-secondary:hover {
+      background: var(--cl-raised);
+      border-color: var(--cl-line-strong);
+      color: var(--cl-text);
+    }
+
+    .shot {
+      margin: var(--cl-space-7) auto 0;
+      overflow: hidden;
+      background: var(--cl-surface);
+      border: 1px solid var(--cl-line);
+      border-radius: var(--cl-radius-xl);
+      box-shadow: var(--cl-shadow);
+    }
+
+    .shot img {
+      width: 100%;
+    }
+
+    .section {
+      padding-block: var(--cl-space-7);
+      border-top: 1px solid var(--cl-line);
+    }
+
+    .section h2 {
+      font-family: var(--cl-font-display);
+      font-size: clamp(1.5rem, 3.4vw, 2rem);
+      font-weight: var(--cl-weight-bold);
+      letter-spacing: -0.01em;
+    }
+
+    .lede {
+      max-width: 68ch;
+      margin: var(--cl-space-2) 0 0;
+      color: var(--cl-text-muted);
+    }
+
+    .grid {
+      display: grid;
+      gap: var(--cl-space-4);
+      margin-top: var(--cl-space-5);
+    }
+
+    .grid-3 {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    }
+
+    .grid-features {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+    }
+
+    .card {
+      padding: var(--cl-space-5);
+      background: var(--cl-surface);
+      border: 1px solid var(--cl-line);
+      border-radius: var(--cl-radius-lg);
+      box-shadow: var(--cl-shadow);
+    }
+
+    .card h3 {
+      font-size: var(--cl-text-lg);
+      font-weight: var(--cl-weight-bold);
+    }
+
+    .card p {
+      margin: var(--cl-space-2) 0 0;
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    .card code {
+      font-family: var(--cl-font-mono);
+      font-size: var(--cl-text-sm);
+      color: var(--cl-text);
+    }
+
+    .table-card {
+      margin-top: var(--cl-space-5);
+      overflow-x: auto;
+      background: var(--cl-surface);
+      border: 1px solid var(--cl-line);
+      border-radius: var(--cl-radius-lg);
+      box-shadow: var(--cl-shadow);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+    }
+
+    caption {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    th,
+    td {
+      padding: var(--cl-space-3) var(--cl-space-5);
+      border-bottom: 1px solid var(--cl-line);
+      font-size: var(--cl-text-sm);
+    }
+
+    tr:last-child th,
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    thead th {
+      color: var(--cl-text-muted);
+      font-weight: var(--cl-weight-medium);
+    }
+
+    tbody th {
+      font-weight: var(--cl-weight-medium);
+    }
+
+    .chip {
+      color: var(--cl-text-muted);
+    }
+
+    .chip::before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      margin-right: var(--cl-space-2);
+      border-radius: var(--cl-radius-pill);
+      background: var(--cl-line-strong);
+      vertical-align: 0.08em;
+    }
+
+    .chip-on {
+      color: var(--cl-glow-1);
+    }
+
+    .chip-on::before {
+      background: var(--cl-glow-1);
+      box-shadow: var(--cl-glow-sm);
+    }
+
+    .after-table {
+      margin: var(--cl-space-4) 0 0;
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    .steps {
+      display: grid;
+      gap: var(--cl-space-3);
+      margin: var(--cl-space-5) 0 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: step;
+    }
+
+    .steps li {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: var(--cl-space-4);
+      padding: var(--cl-space-5);
+      background: var(--cl-surface);
+      border: 1px solid var(--cl-line);
+      border-radius: var(--cl-radius-lg);
+      box-shadow: var(--cl-shadow);
+    }
+
+    .steps li::before {
+      counter-increment: step;
+      content: counter(step);
+      display: grid;
+      place-items: center;
+      width: 32px;
+      height: 32px;
+      border: 1px solid var(--cl-line-strong);
+      border-radius: var(--cl-radius-pill);
+      color: var(--cl-glow-1);
+      font-weight: var(--cl-weight-bold);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .steps h3 {
+      font-size: var(--cl-text-md);
+      font-weight: var(--cl-weight-bold);
+    }
+
+    .steps p {
+      margin: var(--cl-space-1) 0 0;
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    .note {
+      margin: var(--cl-space-4) 0 0;
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    .faq-list {
+      display: grid;
+      gap: var(--cl-space-3);
+      margin-top: var(--cl-space-5);
+    }
+
+    .faq {
+      background: var(--cl-surface);
+      border: 1px solid var(--cl-line);
+      border-radius: var(--cl-radius-md);
+      box-shadow: var(--cl-shadow);
+    }
+
+    .faq summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--cl-space-4);
+      padding: var(--cl-space-4) var(--cl-space-5);
+      border-radius: var(--cl-radius-md);
+      cursor: pointer;
+      font-weight: var(--cl-weight-bold);
+      list-style: none;
+      transition: background-color var(--cl-dur-fast) var(--cl-ease);
+    }
+
+    .faq summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .faq summary::after {
+      content: "+";
+      flex: none;
+      color: var(--cl-glow-1);
+      font-size: var(--cl-text-xl);
+      font-weight: var(--cl-weight-regular);
+      line-height: 1;
+    }
+
+    .faq[open] summary::after {
+      content: "\2212";
+    }
+
+    .faq summary:hover {
+      background: var(--cl-raised);
+    }
+
+    .faq[open] summary {
+      border-bottom: 1px solid var(--cl-line);
+      border-end-start-radius: 0;
+      border-end-end-radius: 0;
+    }
+
+    .faq p {
+      margin: 0;
+      padding: var(--cl-space-4) var(--cl-space-5);
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    footer {
+      padding-block: var(--cl-space-6) var(--cl-space-7);
+      border-top: 1px solid var(--cl-line);
+      color: var(--cl-text-muted);
+      font-size: var(--cl-text-sm);
+    }
+
+    footer p {
+      margin: 0 0 var(--cl-space-2);
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--cl-space-2) var(--cl-space-4);
+      margin: 0 0 var(--cl-space-4);
+      padding: 0;
+      list-style: none;
+    }
+
+    .footer-fine {
+      color: var(--cl-text-muted);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+      }
+
+      .btn:active {
+        transform: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <img class="app-icon" src="assets/icon.svg" width="88" height="88" alt="">
+      <h1 id="hero-title">Control your QuadCast 2's lights without NGENUITY</h1>
+      <p class="subline">A tiny Windows tray app for your QuadCast 2's brightness and effects, free and open source.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/ShayanGsh/castlight/releases/latest">Download for Windows</a>
+        <a class="btn btn-secondary" href="https://github.com/ShayanGsh/castlight">View on GitHub</a>
+      </div>
+      <figure class="shot">
+        <img
+          src="assets/screenshot.png"
+          width="1728"
+          height="1120"
+          alt="The Castlight window, side by side: the Brightness tab with a lit QuadCast 2 preview and top and bottom sliders, and the Effects tab with Breathing selected."
+          loading="eager"
+          fetchpriority="high"
+          decoding="async">
+      </figure>
+    </section>
+
+    <section class="section" id="why" aria-labelledby="why-title">
+      <div class="wrap">
+        <h2 id="why-title">Why I made this</h2>
+        <p class="lede">NGENUITY stopped being a good fit for this mic, and the old app brings its own problems.</p>
+        <div class="grid grid-3">
+          <article class="card">
+            <h3>Not in the new app</h3>
+            <p>In 2025 HyperX released a new NGENUITY, and it doesn't support the QuadCast 2. The only official way to set its lights is the old app, now called NGENUITY Legacy.</p>
+          </article>
+          <article class="card">
+            <h3>The legacy app leaks handles</h3>
+            <p>Its helper process leaks Windows handles. After a day, games ran at half their frame rate. After a few days, 1 to 5 FPS. Ending the helper fixed it instantly.</p>
+          </article>
+          <article class="card">
+            <h3>It has to run all day</h3>
+            <p>The QuadCast 2 can't store a lighting setting, so whatever app sets the lights has to keep running, or they go back to the default wave. That's fine for a tiny tray app, but NGENUITY is a big app to leave open around the clock.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 id="features-title">Features</h2>
+        <p class="lede">What the app does today.</p>
+        <div class="grid grid-features">
+          <article class="card">
+            <h3>Per-zone brightness</h3>
+            <p>A slider for the top and bottom lights. The mic follows as you drag.</p>
+          </article>
+          <article class="card">
+            <h3>Effects</h3>
+            <p>Breathing, pulse, blink, heartbeat, flicker and lightning, per zone or on both zones together. Or hand the lights back to the mic's own wave.</p>
+          </article>
+          <article class="card">
+            <h3>Lights off</h3>
+            <p>Turn everything off from the tray menu. Your levels are remembered.</p>
+          </article>
+          <article class="card">
+            <h3>Stays out of the way</h3>
+            <p>Lives in the tray. Closing the window doesn't quit it.</p>
+          </article>
+          <article class="card">
+            <h3>Start with Windows</h3>
+            <p>Starts hidden when you log in and sets your lights right away.</p>
+          </article>
+          <article class="card">
+            <h3>Mute still works</h3>
+            <p>The mic's own mute light keeps working like it always did.</p>
+          </article>
+          <article class="card">
+            <h3>Automatic updates</h3>
+            <p>Checks once a day. Every update is signature-checked before it runs. You can turn it off.</p>
+          </article>
+          <article class="card">
+            <h3>Command line too</h3>
+            <p><code>castlight.exe</code> if you'd rather script it.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="supported-mics" aria-labelledby="mics-title">
+      <div class="wrap">
+        <h2 id="mics-title">Supported mics</h2>
+        <p class="lede">The QuadCast 2 is supported today. Three more mics are recognized, but not controlled yet.</p>
+        <div class="table-card">
+          <table>
+            <caption>Supported HyperX microphones</caption>
+            <thead>
+              <tr>
+                <th scope="col">Mic</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">HyperX QuadCast 2</th>
+                <td><span class="chip chip-on">Supported</span></td>
+              </tr>
+              <tr>
+                <th scope="row">HyperX QuadCast S</th>
+                <td><span class="chip">Detected, needs testers</span></td>
+              </tr>
+              <tr>
+                <th scope="row">HyperX QuadCast 2 S</th>
+                <td><span class="chip">Detected, needs testers</span></td>
+              </tr>
+              <tr>
+                <th scope="row">HyperX DuoCast</th>
+                <td><span class="chip">Detected, needs testers</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="after-table">Have one of the mics that needs testers? You can help add it in about ten minutes, no coding needed: <a href="https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md">how to help support your mic</a>.</p>
+      </div>
+    </section>
+
+    <section class="section" id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <h2 id="install-title">Install</h2>
+        <ol class="steps">
+          <li>
+            <div>
+              <h3>Quit NGENUITY</h3>
+              <p>Remove it from your startup apps too. Two apps driving the lights will fight over them.</p>
+            </div>
+          </li>
+          <li>
+            <div>
+              <h3>Download and run the installer</h3>
+              <p>Get it from the <a href="https://github.com/ShayanGsh/castlight/releases/latest">latest release</a>. There is no admin prompt.</p>
+            </div>
+          </li>
+          <li>
+            <div>
+              <h3>If Windows blocks it</h3>
+              <p>Windows may say <strong>"Windows protected your PC"</strong> because the installer isn't code-signed. Click <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+            </div>
+          </li>
+        </ol>
+        <p class="note">Tested on Windows 11. Windows 10 should work too, but hasn't been tested yet.</p>
+      </div>
+    </section>
+
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="wrap">
+        <h2 id="faq-title">FAQ</h2>
+        <div class="faq-list">
+          <details class="faq">
+            <summary>Does it work without NGENUITY?</summary>
+            <p>Yes. Castlight controls the lights itself, so NGENUITY doesn't need to be running. Quit NGENUITY first, because two apps driving the lights will fight over them.</p>
+          </details>
+          <details class="faq">
+            <summary>Why must it keep running?</summary>
+            <p>The QuadCast 2 can't store a lighting setting. It wants a fresh lighting frame about every 55 ms and falls back to its built-in wave shortly after they stop, so whatever app sets the lights has to keep running.</p>
+          </details>
+          <details class="faq">
+            <summary>Can it change the QuadCast 2's color?</summary>
+            <p>No. The QuadCast 2 only has brightness, not color.</p>
+          </details>
+          <details class="faq">
+            <summary>Does it touch my audio?</summary>
+            <p>No. The lights are their own USB device (03F0:09AF), separate from the microphone audio, so Castlight never touches your sound.</p>
+          </details>
+          <details class="faq">
+            <summary>Is it safe, and how do updates work?</summary>
+            <p>Releases are built by GitHub Actions straight from the repository and come with a build attestation and a SHA256SUMS.txt. Castlight checks for a new version once a day. Every update is signature-checked before it runs, and you can turn the check off.</p>
+          </details>
+          <details class="faq">
+            <summary>Is it free?</summary>
+            <p>Yes. Castlight is free and open source under GPL-2.0-only.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <ul class="footer-links">
+        <li><a href="https://github.com/ShayanGsh/castlight">GitHub</a></li>
+        <li><a href="https://github.com/ShayanGsh/castlight/releases">Releases</a></li>
+        <li><a href="https://github.com/ShayanGsh/castlight/blob/main/LICENSE">GPL-2.0</a></li>
+        <li><a href="https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md">Device support</a></li>
+      </ul>
+      <p>Lighting protocol worked out by <a href="https://github.com/Ors1mer/QuadcastRGB">QuadcastRGB</a> by Ors1mer. Thank you.</p>
+      <p class="footer-fine">Castlight isn't affiliated with HP or HyperX. HyperX, QuadCast and NGENUITY are trademarks of their owners.</p>
+    </div>
+  </footer>
+</body>
+</html>

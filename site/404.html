@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found: Castlight</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0f1116">
+  <link rel="icon" href="/castlight/assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/castlight/assets/icon-256.png">
+  <link rel="stylesheet" href="/castlight/assets/tokens.css">
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 16px;
+      background: var(--cl-bg);
+      color: var(--cl-text);
+      font-family: var(--cl-font);
+      font-size: var(--cl-text-md);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    main {
+      width: 100%;
+      max-width: 440px;
+      padding: var(--cl-space-6) var(--cl-space-5);
+      text-align: center;
+      background: var(--cl-surface);
+      border: 1px solid var(--cl-line);
+      border-radius: var(--cl-radius-xl);
+      box-shadow: var(--cl-shadow);
+    }
+
+    img {
+      display: block;
+      width: 72px;
+      height: 72px;
+      margin: 0 auto var(--cl-space-4);
+      border-radius: var(--cl-radius-lg);
+    }
+
+    h1 {
+      margin: 0;
+      font-family: var(--cl-font-display);
+      font-size: var(--cl-text-2xl);
+      font-weight: var(--cl-weight-bold);
+      line-height: 1.2;
+      text-wrap: balance;
+    }
+
+    p {
+      margin: var(--cl-space-2) 0 var(--cl-space-5);
+      color: var(--cl-text-muted);
+    }
+
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      padding: var(--cl-space-3) var(--cl-space-5);
+      background: var(--cl-gradient);
+      color: var(--cl-accent-text);
+      border-radius: var(--cl-radius-md);
+      box-shadow: var(--cl-glow-sm);
+      font-weight: var(--cl-weight-bold);
+      text-decoration: none;
+      transition:
+        transform var(--cl-dur-fast) var(--cl-ease),
+        box-shadow var(--cl-dur-base) var(--cl-ease);
+    }
+
+    a.btn:hover {
+      color: var(--cl-accent-text);
+      box-shadow: var(--cl-glow-md);
+    }
+
+    a.btn:active {
+      transform: scale(0.97);
+    }
+
+    a:focus-visible {
+      outline: 2px solid var(--cl-glow-1);
+      outline-offset: 3px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        transition-duration: 0.01ms !important;
+      }
+
+      a.btn:active {
+        transform: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/castlight/assets/icon.svg" width="72" height="72" alt="">
+    <h1>This page isn't here</h1>
+    <p>The address may be wrong, or the page may have moved.</p>
+    <a class="btn" href="/castlight/">Back to Castlight</a>
+  </main>
+</body>
+</html>
