@@ -26,5 +26,9 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 hidapi = { version = "2", default-features = false, features = ["linux-native"] }
 
+[target.'cfg(unix)'.dependencies]
+# `flock`, `close` and `getuid` for the single-streamer lock.
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 hidapi = { version = "2" }

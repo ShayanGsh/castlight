@@ -20,6 +20,9 @@ replacing HyperX NGENUITY (which leaks memory). Goal: tiny, reliable, runs all d
   `$env:RUSTUP_HOME='D:\dev\rust\rustup'; $env:CARGO_HOME='D:\dev\rust\cargo'; $env:Path="D:\dev\rust\cargo\bin;D:\dev\mingw64\bin;$env:Path"`
 - `hidapi` uses the `windows-native` feature (pure Rust). Do not add crates that need MSVC.
 - Node 24 + pnpm are available for the frontend.
+- Linux checks: `./tools/linux.ps1 cargo clippy -p castlight-core -p castlight-cli --all-targets -- -D warnings`
+  runs the command in a Debian container (`tools/linux/Dockerfile`, tagged `castlight-linux-dev`) with the
+  repo at `/src`; build output goes to a named `/target` volume, never the Windows `target/` folder.
 
 ## Rules
 - Do **not** run `git commit`, `git push`, `git reset`, `git checkout`, `git rebase`, `git clean`. The lead reviews and commits.

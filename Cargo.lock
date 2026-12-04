@@ -492,6 +492,7 @@ name = "castlight-core"
 version = "0.3.2"
 dependencies = [
  "hidapi",
+ "libc",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

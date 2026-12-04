@@ -1,0 +1,29 @@
+# Castlight udev rules: let the logged-in desktop user open the lighting HID
+# interface of supported HyperX microphones without root.
+#
+# Install as /etc/udev/rules.d/60-castlight.rules, then reload:
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# HyperX QuadCast 2 (03f0:09af)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="09af", TAG+="uaccess"
+
+# HyperX QuadCast S (0951:171f)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="171f", TAG+="uaccess"
+
+# HyperX QuadCast S (03f0:0f8b)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0f8b", TAG+="uaccess"
+
+# HyperX QuadCast S (03f0:028c)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="028c", TAG+="uaccess"
+
+# HyperX QuadCast S (03f0:048c)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="048c", TAG+="uaccess"
+
+# HyperX QuadCast S (03f0:068c)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="068c", TAG+="uaccess"
+
+# HyperX DuoCast (03f0:098c)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="098c", TAG+="uaccess"
+
+# HyperX QuadCast 2 S (03f0:02b5)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="02b5", TAG+="uaccess"

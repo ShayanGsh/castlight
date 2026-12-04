@@ -16,14 +16,32 @@ pub enum Error {
     AlreadyControlled,
     /// The driver thread could not be started.
     Spawn(String),
-    /// The Windows lock that keeps streamers apart could not be created.
+    /// The single-streamer lock could not be created.
     Lock,
 }
+
+/// Where the Linux udev rule is installed from.
+#[cfg(target_os = "linux")]
+const UDEV_RULE_URL: &str =
+    "https://raw.githubusercontent.com/ShayanGsh/castlight/main/packaging/linux/60-castlight.rules";
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Hid(e) => write!(f, "HID error: {e}"),
+            Error::Hid(e) => {
+                write!(f, "HID error: {e}")?;
+                #[cfg(target_os = "linux")]
+                if is_permission_denied(e) {
+                    write!(
+                        f,
+                        "\n\nCastlight cannot open the microphone: the udev rule is missing.\n\
+                         Install it, then reload the rules:\n  \
+                         sudo curl -fsSL -o /etc/udev/rules.d/60-castlight.rules {UDEV_RULE_URL}\n  \
+                         sudo udevadm control --reload-rules && sudo udevadm trigger"
+                    )?;
+                }
+                Ok(())
+            }
             Error::NotFound => write!(f, "no supported microphone found"),
             Error::BadPath => write!(f, "device path is not valid"),
             Error::AlreadyControlled => write!(
@@ -33,6 +51,18 @@ impl fmt::Display for Error {
             Error::Spawn(e) => write!(f, "could not start the streaming thread: {e}"),
             Error::Lock => write!(f, "could not create the Castlight lighting lock"),
         }
+    }
+}
+
+/// Whether a HID error is the kernel refusing access to the device node.
+#[cfg(target_os = "linux")]
+fn is_permission_denied(e: &hidapi::HidError) -> bool {
+    match e {
+        hidapi::HidError::HidApiError { message } => {
+            message.to_ascii_lowercase().contains("permission denied")
+        }
+        hidapi::HidError::IoError { error } => error.kind() == std::io::ErrorKind::PermissionDenied,
+        _ => false,
     }
 }
 
@@ -237,5 +267,37 @@ mod tests {
     #[test]
     fn not_found_is_explained() {
         assert_eq!(Error::NotFound.to_string(), "no supported microphone found");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn permission_errors_point_at_the_udev_rule() {
+        let error = Error::Hid(hidapi::HidError::HidApiError {
+            message:
+                "failed to open device with path /dev/hidraw3: Permission denied (os error 13)"
+                    .into(),
+        });
+        let message = error.to_string();
+        assert!(message.contains("udev rule is missing"), "{message}");
+        assert!(
+            message.contains("packaging/linux/60-castlight.rules"),
+            "{message}"
+        );
+        assert!(
+            message.contains("udevadm control --reload-rules"),
+            "{message}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_hid_errors_stay_plain() {
+        let error = Error::Hid(hidapi::HidError::HidApiError {
+            message: "device not found".into(),
+        });
+        assert_eq!(
+            error.to_string(),
+            "HID error: hidapi error: device not found"
+        );
     }
 }
