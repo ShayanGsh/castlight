@@ -41,6 +41,8 @@
 
   interface UpdateStatus {
     state: UpdateState;
+    /** Whether this build can install in place; otherwise it links to the release page. */
+    can_install?: boolean;
     version?: string;
     notes?: string;
     progress?: number;
@@ -78,10 +80,15 @@
   /** Where to read how to add support for a model Castlight cannot drive yet. */
   const SUPPORT_URL =
     "https://github.com/ShayanGsh/castlight/blob/main/docs/device-support.md";
+  /** Releases page, for platforms that update by downloading a package. */
+  const RELEASES_URL =
+    "https://github.com/ShayanGsh/castlight/releases/latest";
   /** Quiet line shown while no mic is around. */
   const PLUG_IN = "Plug in your mic — Castlight will connect automatically.";
   /** The backend's own wording when no supported mic is present. */
   const NOT_FOUND = "no supported microphone found";
+  /** Part of the core's Linux message when the udev rule is missing. */
+  const PERMISSION_MARKER = "udev rule is missing";
 
   /** Live per-frame levels; `null` means no frame arrived within the stale gap. */
   let live = $state<Levels | null>(null);
@@ -138,6 +145,8 @@
   /** Set while a manual check is in flight, so its result can be reported. */
   let checkRequested = $state(false);
   let checkResult = $state("");
+  /** The udev command just copied, for a short confirmation on its button. */
+  let copiedCommand = $state<string | null>(null);
 
   /** Version this launch replaced, shown once as a small note. */
   let updatedTo = $state<string | null>(null);
@@ -149,6 +158,8 @@
       update.state === "ready" ||
       update.state === "error",
   );
+  /** Older statuses have no field; assume they can install, as Windows did. */
+  let canInstall = $derived(update.can_install !== false);
   /** Notes are plain Markdown; this is the safe token view of them. */
   let updateNotes = $derived.by(() => {
     const notes = update.notes?.trim() ?? "";
@@ -195,8 +206,25 @@
 
   /** A known mic is connected but Castlight cannot drive it yet. */
   let unsupported = $derived(model !== null && !supported);
+  /** On Linux the core says so when it cannot open the mic's udev node. */
+  let needsPermission = $derived(
+    !connected && !unsupported && detail.includes(PERMISSION_MARKER),
+  );
+  /** The `sudo` lines from the core's permission message, ready to copy. */
+  let permissionCommands = $derived(
+    detail
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("sudo ")),
+  );
   let statusLabel = $derived(
-    connected ? "Connected" : unsupported ? "Not supported" : "Mic not found",
+    connected
+      ? "Connected"
+      : unsupported
+        ? "Not supported"
+        : needsPermission
+          ? "Permission needed"
+          : "Mic not found",
   );
 
   /** The backend detail can be a raw HID path; that only ever goes to the console. */
@@ -208,7 +236,7 @@
    * is the normal connected case: the zones get the room instead.
    */
   let notice = $derived.by(() => {
-    if (connected || unsupported) return null;
+    if (connected || unsupported || needsPermission) return null;
     const text = detail.trim();
     if (text === "" || text === "Starting…") return null;
     if (text === NOT_FOUND || looksLikePath(text)) return PLUG_IN;
@@ -527,6 +555,26 @@
     });
   }
 
+  /** Non-Windows: updates are packages from the release page, not a setup exe. */
+  function downloadUpdate() {
+    notesOpen = false;
+    openNoteLink(RELEASES_URL);
+  }
+
+  async function copyCommand(command: string) {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) return;
+    try {
+      await clipboard.writeText(command);
+      copiedCommand = command;
+      setTimeout(() => {
+        if (copiedCommand === command) copiedCommand = null;
+      }, 1500);
+    } catch (error: unknown) {
+      console.warn("could not copy the udev command", error);
+    }
+  }
+
   function retryUpdate() {
     // Always start over with a fresh check: repeating a failed install can
     // repeat a permanent failure (bad signature, updates disabled) forever.
@@ -834,8 +882,12 @@
             >
               What's new
             </button>
-            <button type="button" class="banner-primary" onclick={installUpdate}>
-              Update
+            <button
+              type="button"
+              class="banner-primary"
+              onclick={canInstall ? installUpdate : downloadUpdate}
+            >
+              {canInstall ? "Update" : "Download"}
             </button>
           </div>
         </div>
@@ -995,7 +1047,7 @@
     {/if}
   </div>
 
-  {#if !unsupported}
+  {#if !unsupported && !needsPermission}
     <div class="tabs" role="tablist" aria-label="Lighting controls">
       <button
         type="button"
@@ -1032,7 +1084,7 @@
 
   <div
     class="preview"
-    class:is-compact={!unsupported && tab === "effects"}
+    class:is-compact={!unsupported && !needsPermission && tab === "effects"}
     class:is-pending={!loaded}
   >
     <MicPreview
@@ -1054,6 +1106,29 @@
         <button type="button" class="primary" onclick={openHelp}>
           How to help
         </button>
+      </section>
+    {:else if needsPermission}
+      <section class="support">
+        <h2 class="support-title">Microphone permission needed</h2>
+        <p class="support-copy">
+          Castlight needs permission to use the mic's lights. Run these commands
+          in a terminal, then reconnect the mic.
+        </p>
+        <div class="commands">
+          {#each permissionCommands as command (command)}
+            <div class="command-row">
+              <code class="command">{command}</code>
+              <button
+                type="button"
+                class="secondary command-copy"
+                aria-label="Copy command"
+                onclick={() => copyCommand(command)}
+              >
+                {copiedCommand === command ? "Copied" : "Copy"}
+              </button>
+            </div>
+          {/each}
+        </div>
       </section>
     {:else}
       <div
@@ -2204,6 +2279,41 @@
     font-size: var(--cl-text-sm);
     line-height: 1.45;
     color: var(--cl-text-muted);
+  }
+
+  .commands {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cl-space-2);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .command-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--cl-space-2);
+    min-width: 0;
+  }
+
+  .command {
+    flex: 1;
+    min-width: 0;
+    padding: var(--cl-space-1) var(--cl-space-2);
+    overflow-wrap: anywhere;
+    border: 1px solid var(--cl-line);
+    border-radius: var(--cl-radius-sm);
+    background: var(--cl-bg);
+    color: var(--cl-text-muted);
+    font-family: var(--cl-font-mono);
+    font-size: var(--cl-text-xs);
+    line-height: 1.4;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .command-copy {
+    margin-top: 1px;
   }
 
   .primary {

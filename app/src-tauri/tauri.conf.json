@@ -30,6 +30,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Control the lights on HyperX QuadCast 2 microphones.",
+    "homepage": "https://shayangsh.github.io/castlight/",
+    "license": "GPL-2.0-only",
     "icon": [
       "icons/32x32.png",
       "icons/64x64.png",
@@ -37,6 +41,20 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/udev/rules.d/60-castlight.rules": "../../packaging/linux/60-castlight.rules"
+        },
+        "postInstallScript": "../../packaging/linux/deb-post-install.sh"
+      },
+      "rpm": {
+        "files": {
+          "/usr/lib/udev/rules.d/60-castlight.rules": "../../packaging/linux/60-castlight.rules"
+        },
+        "postInstallScript": "../../packaging/linux/rpm-post-install.sh"
+      }
+    }
   }
 }

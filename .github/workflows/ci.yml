@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -116,3 +117,53 @@ jobs:
 
       - name: Test
         run: cargo test -p castlight-core -p castlight-cli
+
+  linux-app:
+    name: Linux (app packages)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential file libssl-dev libudev-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf \
+            pkg-config rpm
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm -C app install --frozen-lockfile
+
+      - name: Build frontend
+        run: pnpm -C app build
+
+      - name: Clippy
+        run: cargo clippy -p castlight-app --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test -p castlight-app
+
+      - name: Build packages
+        run: pnpm -C app exec tauri build --bundles appimage,deb,rpm
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: castlight-linux
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+          if-no-files-found: error

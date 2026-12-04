@@ -19,6 +19,11 @@ const LIGHTS_OFF_ID: &str = "lights-off";
 const AUTOSTART_ID: &str = "autostart";
 const QUIT_ID: &str = "quit";
 
+#[cfg(windows)]
+const AUTOSTART_LABEL: &str = "Start with Windows";
+#[cfg(not(windows))]
+const AUTOSTART_LABEL: &str = "Start at login";
+
 /// The optional update entry kept at the top of the tray menu.
 struct UpdateMenu {
     menu: Menu<Wry>,
@@ -41,7 +46,7 @@ pub fn init(app: &App) -> tauri::Result<()> {
     let autostart = CheckMenuItem::with_id(
         app,
         AUTOSTART_ID,
-        "Start with Windows",
+        AUTOSTART_LABEL,
         true,
         autostart_enabled(app.handle()),
         None::<&str>,
@@ -70,6 +75,8 @@ pub fn init(app: &App) -> tauri::Result<()> {
         .tooltip("Castlight")
         .menu(&menu)
         // Left click toggles the window, so the menu opens on right click only.
+        // Linux AppIndicator trays do not report icon clicks, so the menu's
+        // Open Castlight entry is the way in there.
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             OPEN_ID => window::show(app),

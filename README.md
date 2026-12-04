@@ -68,6 +68,27 @@ doing it.
 
 Tested on Windows 11. Windows 10 should work too, but hasn't been tested yet.
 
+### Linux
+
+Linux support is in testing.
+
+Download the AppImage, or the `.deb` or `.rpm` for your distro, from the
+[latest release](https://github.com/ShayanGsh/castlight/releases/latest).
+
+The `.deb` and `.rpm` install the udev rule that lets Castlight open the mic's
+lights. AppImage users add it once:
+
+```sh
+sudo curl -fsSL -o /etc/udev/rules.d/60-castlight.rules https://raw.githubusercontent.com/ShayanGsh/castlight/main/packaging/linux/60-castlight.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+On Hyprland, if the window opens tiled, add this to your config:
+
+```
+windowrulev2 = float, class:^(castlight-app)$
+```
+
 <details>
 <summary>Checking your download (optional)</summary>
 
@@ -111,7 +132,8 @@ minutes, no coding needed: **[how to help support your mic](docs/device-support.
 | Lights that react to your voice | 📋 Planned |
 | Presets you can switch from the tray | 📋 Planned |
 | Switch pickup pattern (stereo, omni, cardioid, bidirectional) from the app | 📋 Planned |
-| Linux and macOS | 📋 Planned |
+| Linux | In testing |
+| macOS | 📋 Planned |
 | Color on the QuadCast 2 | Not possible, it only has brightness |
 | Firmware updates | Not planned, use NGENUITY Legacy for those |
 

@@ -21,7 +21,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use castlight_sign::verify_signature_file;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
+use tauri::Runtime;
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(not(windows))]
+use tauri_plugin_opener::OpenerExt;
 
 use crate::commands::AppState;
 use crate::tray;
@@ -32,6 +36,9 @@ pub const PUBLIC_KEY: &str = include_str!("../../../crates/castlight-sign/update
 
 /// Latest release endpoint. No authentication is used.
 const RELEASE_URL: &str = "https://api.github.com/repos/ShayanGsh/castlight/releases/latest";
+/// The human-facing release page, opened when a platform cannot install in place.
+#[cfg(not(windows))]
+pub const RELEASES_URL: &str = "https://github.com/ShayanGsh/castlight/releases/latest";
 /// First automatic check after startup.
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 /// Gap between automatic checks while the app runs.
@@ -71,6 +78,9 @@ pub enum UpdateState {
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateStatus {
     pub state: UpdateState,
+    /// Whether this build can install the update itself. Elsewhere the UI
+    /// offers the release page instead.
+    pub can_install: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +95,7 @@ impl Default for UpdateStatus {
     fn default() -> Self {
         UpdateStatus {
             state: UpdateState::Idle,
+            can_install: cfg!(windows),
             version: None,
             notes: None,
             progress: None,
@@ -775,10 +786,22 @@ fn spawn_install(app: AppHandle, updater: Updater) {
     }
 }
 
-/// Called by the tray's update item.
+/// Called by the tray's update item. Windows installs in place; elsewhere the
+/// item opens the release page so nothing is downloaded for an unusable setup.
 pub fn install_from_app(app: &AppHandle) {
+    #[cfg(windows)]
     if let Some(updater) = app.try_state::<Updater>() {
         spawn_install(app.clone(), updater.inner().clone());
+    }
+    #[cfg(not(windows))]
+    open_release_page(app);
+}
+
+/// Open the latest release page in the user's browser.
+#[cfg(not(windows))]
+pub fn open_release_page<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(e) = app.opener().open_url(RELEASES_URL, None::<&str>) {
+        eprintln!("update: could not open the release page: {e}");
     }
 }
 
@@ -812,6 +835,9 @@ pub fn check_for_updates(app: AppHandle, updater: State<'_, Updater>) {
 
 #[tauri::command]
 pub fn install_update(app: AppHandle, updater: State<'_, Updater>) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Installing updates is not supported on this platform.".to_owned());
+    }
     if !key_enables_updates(&updater.inner.key) {
         return Err("Updates are not available in this build.".to_owned());
     }
