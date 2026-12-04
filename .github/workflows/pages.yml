@@ -31,7 +31,7 @@ jobs:
         run: |
           mkdir -p _site/assets
           cp -R site/. _site/
-          cp design/tokens.css design/banner.png design/screenshot.png design/icon.svg design/icon-256.png _site/assets/
+          cp design/tokens.css design/banner.png design/screenshot.png design/social-preview.png design/icon.svg design/icon-256.png _site/assets/
 
       - uses: actions/configure-pages@v6
 

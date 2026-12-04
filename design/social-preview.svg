@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" fill="none" role="img" aria-label="Castlight — Control your HyperX mic's lights. No NGENUITY needed.">
+  <title>Castlight</title>
+  <defs>
+    <!-- warm ambient behind the icon -->
+    <radialGradient id="sp-warm" gradientUnits="userSpaceOnUse" cx="236" cy="320" r="430">
+      <stop offset="0" stop-color="#ff7a3d" stop-opacity="0.20"/>
+      <stop offset="0.35" stop-color="#ff7a3d" stop-opacity="0.10"/>
+      <stop offset="0.7" stop-color="#ff7a3d" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#ff7a3d" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- faint warm pool on the right, behind the mic motif -->
+    <radialGradient id="sp-warm-right" gradientUnits="userSpaceOnUse" cx="1070" cy="320" r="330">
+      <stop offset="0" stop-color="#ff7a3d" stop-opacity="0.08"/>
+      <stop offset="0.5" stop-color="#ff4d2e" stop-opacity="0.025"/>
+      <stop offset="1" stop-color="#ff4d2e" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- edge fade -->
+    <radialGradient id="sp-vignette" gradientUnits="userSpaceOnUse" cx="640" cy="320" r="780">
+      <stop offset="0" stop-color="#05070a" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#05070a" stop-opacity="0"/>
+      <stop offset="1" stop-color="#05070a" stop-opacity="0.55"/>
+    </radialGradient>
+
+    <!-- the glow gradient, from tokens.css -->
+    <linearGradient id="sp-lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="0.55" stop-color="#ff8a3d"/>
+      <stop offset="1" stop-color="#ff4d2e"/>
+    </linearGradient>
+
+    <linearGradient id="sp-dim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2e38"/>
+      <stop offset="1" stop-color="#20242c"/>
+    </linearGradient>
+
+    <filter id="sp-soft" x="-70%" y="-70%" width="240%" height="240%">
+      <feGaussianBlur stdDeviation="30"/>
+    </filter>
+
+    <filter id="sp-haze" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
+
+    <!-- icon gradients (icon.svg geometry, 1024 box) -->
+    <radialGradient id="sp-ic-bg" cx="0.5" cy="0.38" r="0.85">
+      <stop offset="0" stop-color="#181b23"/>
+      <stop offset="1" stop-color="#12141a"/>
+    </radialGradient>
+
+    <linearGradient id="sp-ic-lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="0.55" stop-color="#ff8a3d"/>
+      <stop offset="1" stop-color="#ff4d2e"/>
+    </linearGradient>
+
+    <linearGradient id="sp-ic-dim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2e38"/>
+      <stop offset="1" stop-color="#20242c"/>
+    </linearGradient>
+
+    <filter id="sp-ic-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="36"/>
+    </filter>
+  </defs>
+
+  <!-- surface, full bleed and square-cornered for social cards -->
+  <rect x="0" y="0" width="1280" height="640" fill="#0f1116"/>
+
+  <!-- light -->
+  <rect x="0" y="0" width="1280" height="640" fill="url(#sp-warm)"/>
+  <rect x="0" y="0" width="1280" height="640" fill="url(#sp-warm-right)"/>
+
+  <!-- right: oversized mic silhouette, unlit, with a faint lit crown -->
+  <g opacity="0.46">
+    <g stroke="#ff7a3d" fill="none">
+      <circle cx="1070" cy="320" r="170" stroke-opacity="0.07"/>
+      <circle cx="1070" cy="320" r="214" stroke-opacity="0.045"/>
+      <circle cx="1070" cy="320" r="262" stroke-opacity="0.022"/>
+    </g>
+
+    <g transform="translate(1070 320) scale(0.7)" filter="url(#sp-haze)">
+      <!-- lit crown, blurred bloom -->
+      <path d="M -150 0 L -150 -100 A 150 150 0 0 1 150 -100 L 150 0 Z"
+            fill="url(#sp-lit)" opacity="0.24" filter="url(#sp-soft)"/>
+      <!-- stand -->
+      <rect x="-56" y="238" width="112" height="76" rx="32" fill="#2a2e38" opacity="0.75"/>
+      <rect x="-140" y="298" width="280" height="64" rx="32" fill="#2a2e38" opacity="0.75"/>
+      <!-- capsule, dark -->
+      <rect x="-150" y="-250" width="300" height="500" rx="150" fill="url(#sp-dim)" opacity="0.7"/>
+      <!-- capsule, lit crown -->
+      <path d="M -150 0 L -150 -100 A 150 150 0 0 1 150 -100 L 150 0 Z"
+            fill="url(#sp-lit)" opacity="0.36"/>
+    </g>
+  </g>
+
+  <!-- edge fade -->
+  <rect x="0" y="0" width="1280" height="640" fill="url(#sp-vignette)"/>
+
+  <!-- app icon, inlined from icon.svg, 232 px tall -->
+  <g transform="translate(92 196) scale(0.2421875)">
+    <rect x="0" y="0" width="1024" height="1024" rx="220" fill="url(#sp-ic-bg)"/>
+    <path d="M 362 462 L 362 362 A 150 150 0 0 1 662 362 L 662 462 Z"
+          fill="url(#sp-ic-lit)" opacity="0.55" filter="url(#sp-ic-glow)"/>
+    <rect x="456" y="700" width="112" height="76" rx="32" fill="#2a2e38"/>
+    <rect x="372" y="760" width="280" height="64" rx="32" fill="#2a2e38"/>
+    <rect x="362" y="212" width="300" height="500" rx="150" fill="url(#sp-ic-dim)"/>
+    <path d="M 362 462 L 362 362 A 150 150 0 0 1 662 362 L 662 462 Z" fill="url(#sp-ic-lit)"/>
+  </g>
+
+  <!-- wordmark -->
+  <g font-family="Segoe UI, Inter, system-ui, sans-serif">
+    <text x="368" y="304" font-size="114" font-weight="700" letter-spacing="-2.2" fill="#eceef3">Castlight</text>
+    <text x="370" y="366" font-size="36" font-weight="400" letter-spacing="0.1" fill="#9aa1ad">Control your HyperX mic's lights.</text>
+    <text x="370" y="410" font-size="36" font-weight="400" letter-spacing="0.1" fill="#9aa1ad">No NGENUITY needed.</text>
+  </g>
+</svg>
